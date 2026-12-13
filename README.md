@@ -2,7 +2,14 @@
 
 Website pesan-antar Toko Sri Binangkit, dipindahkan dari Node.js/Express ke **Laravel 13**.
 Fitur, aturan toko, keamanan, dan tampilannya sama dengan versi Node.js: pesanan, stok, harga, dan akun admin
-tersimpan di database, konfirmasi pesanan tetap lewat **WhatsApp**, dan Panel admin ada di halaman yang sama.
+tersimpan di database, dan konfirmasi pesanan tetap lewat **WhatsApp**.
+
+Tambahan di versi ini:
+- **Panel admin tersembunyi**: tidak ada tombol admin di website. Panel hanya terbuka di alamat rahasia
+  (`ADMIN_PATH` di `.env`), misalnya `http://toko-sri-binangkit.test/kelola-3f9a1c7b2e40`.
+- **Kasir toko** untuk penjualan langsung (offline): scan **barcode** pakai scanner USB/Bluetooth, atau ketik nama barang.
+  Stok langsung berkurang, kembalian dihitung otomatis.
+- **Cetak resi** untuk pesanan online dan penjualan toko, ukuran kertas thermal **58 mm** atau **80 mm**.
 
 Bedanya sekarang: jalan di **Laragon** dan di **hosting PHP biasa** (shared hosting), tidak perlu Node.js lagi.
 
@@ -24,7 +31,9 @@ Bedanya sekarang: jalan di **Laragon** dan di **hosting PHP biasa** (shared host
    composer install
    copy .env.example .env
    php artisan key:generate
+   php artisan toko:admin-path
    ```
+   Perintah terakhir membuat **alamat rahasia Panel admin** dan menampilkannya. **Catat alamat itu.**
 3. Buat database MySQL bernama `toko_sri_binangkit`, masih di Terminal Laragon:
    ```
    mysql -u root -e "CREATE DATABASE toko_sri_binangkit CHARACTER SET utf8mb4"
@@ -40,8 +49,25 @@ Bedanya sekarang: jalan di **Laragon** dan di **hosting PHP biasa** (shared host
 6. Klik kanan Laragon › **Reload** (atau Stop lalu Start All). Buka **http://toko-sri-binangkit.test**
    Laragon membuat alamat `.test` otomatis dari nama folder. Kalau tidak muncul, jalankan `php artisan serve`
    lalu buka **http://localhost:8000**.
-7. Panel admin: buka **http://toko-sri-binangkit.test/#admin**, klik **Panel admin** di bagian bawah halaman,
-   masuk dengan kata sandi owner.
+7. Panel admin: buka alamat rahasia dari langkah 2, misalnya **http://toko-sri-binangkit.test/kelola-3f9a1c7b2e40**,
+   lalu masuk dengan kata sandi owner. Lupa alamatnya? Jalankan `php artisan toko:admin-path --show`.
+   Tidak ada tombol atau tautan ke Panel admin di website, dan halaman itu diberi tanda agar tidak masuk Google.
+   Menutup Panel admin akan kembali ke halaman toko.
+
+### Scanner barcode & printer resi
+
+- **Scanner barcode** USB atau Bluetooth biasa bekerja seperti keyboard: colok/pasangkan, tidak perlu aplikasi tambahan.
+  Pastikan scanner diatur menekan **Enter** setelah scan (pengaturan bawaan kebanyakan scanner).
+- **Isi barcode barang**: Panel admin › Barang & kategori › Ubah › klik kolom **Barcode** › scan barangnya › Simpan.
+  Barang bervarian: barcode diisi per varian. Satu barcode hanya boleh dipakai satu barang/varian.
+- **Jualan di toko**: Panel admin › **Kasir toko** › scan barang (scan dua kali = jumlah 2) › pilih Tunai/Transfer/QRIS ›
+  isi uang diterima (kosongkan bila uang pas) › **Simpan & cetak resi**.
+- **Kamera HP** sebagai scanner: tombol *Scan pakai kamera* hanya muncul di browser yang mendukung (misalnya Chrome di Android)
+  dan bila website dibuka lewat **HTTPS**. Di Laragon (http://…test) pakai scanner USB atau ketik kodenya.
+- **Printer thermal**: pasang driver printer di Windows dan atur ukuran kertasnya (58 atau 80 mm). Pilih ukuran yang sama di
+  pilihan **Kertas resi**, lalu di dialog cetak pilih printer itu, margin *None*, dan matikan *Headers and footers*.
+- Resi bisa dicetak ulang kapan saja dari tab **Pesanan & pendapatan** (tombol *Cetak resi* di setiap pesanan).
+- Penjualan toko yang salah input bisa **dibatalkan**; stoknya kembali dan tidak dihitung sebagai pendapatan.
 
 Menguji dari HP di Wi‑Fi yang sama: jalankan `php artisan serve --host=0.0.0.0 --port=8000`,
 lalu buka `http://IP-KOMPUTER:8000` di HP (cek IP dengan `ipconfig`).
@@ -57,7 +83,8 @@ Di `.env`, ganti semua baris `DB_...` dengan satu baris `DB_CONNECTION=sqlite`, 
 | Perintah | Fungsi |
 |---|---|
 | `php artisan migrate --seed` | Membuat tabel + data awal toko + akun owner (aman diulang, data yang ada tidak ditimpa) |
-| `php artisan test` | 40 uji otomatis (pesanan, stok, jam WIB, varian, diskon, admin, keamanan) |
+| `php artisan test` | 52 uji otomatis (pesanan, stok, jam WIB, varian, diskon, barcode, kasir, admin, keamanan) |
+| `php artisan toko:admin-path` | Membuat alamat rahasia Panel admin. `--show` menampilkan yang sekarang, `--force` menggantinya, atau tulis sendiri: `php artisan toko:admin-path kelola-tokoku-77` |
 | `php artisan toko:password` | Mengatur ulang kata sandi owner (lupa kata sandi), semua sesi lama dikeluarkan |
 | `php artisan toko:backup` | Cadangan database ke `storage/app/backups/` (SQLite langsung; MySQL butuh `mysqldump` di PATH) |
 | `php artisan serve` | Menjalankan website tanpa Laragon/Apache, di http://localhost:8000 |
@@ -79,12 +106,12 @@ storage/app/uploads/          foto produk & foto toko (dibuat otomatis)
 tests/Feature/                uji otomatis
 ```
 
-## API ringkas (tidak berubah)
+## API ringkas
 
 Publik: `GET /api/shop` · `POST /api/orders` · `POST /api/orders/status`
 Admin (wajib login): `POST /api/admin/login` · `GET /api/admin/orders` · `PATCH /api/admin/orders/:id` ·
 `POST|PUT|DELETE /api/admin/products` · `POST|PUT|DELETE /api/admin/categories` · `POST|DELETE /api/admin/profile/photos` ·
-`PUT /api/admin/settings` · `POST /api/admin/password`
+`PUT /api/admin/settings` · `POST /api/admin/password` · `POST /api/admin/sales` (penjualan kasir toko)
 
 ## Aturan bisnis yang dijaga server
 
@@ -98,6 +125,10 @@ Admin (wajib login): `POST /api/admin/login` · `GET /api/admin/orders` · `PATC
 - **Varian barang**: sampai 8 varian per barang, masing-masing dengan harga, harga diskon, dan stok sendiri; harga/stok barang diringkas otomatis (harga termurah, total stok). Pembeli wajib memilih varian.
 - **Profil toko**: alamat, jam buka, deskripsi, tautan Google Maps (hanya https dari Google Maps), dan hingga 4 foto toko.
 - Daftar barang di website maksimal 30 per halaman, dengan navigasi halaman.
+- **Barcode**: opsional, 3–32 karakter (huruf, angka, titik, minus), unik di seluruh barang dan varian.
+- **Kasir toko**: penjualan langsung tercatat lunas (nomor `KS-…`), tanpa ongkir, stok harus cukup (tidak ada pre-order),
+  tunai harus ≥ total. Penjualan toko tidak bisa dicek lewat *Cek status pesanan* di website, dan bisa dibatalkan pemilik
+  (stok kembali). Laporan Excel/PDF punya kolom **Saluran** (Online/Toko).
 
 ## Keamanan
 
@@ -112,14 +143,17 @@ Sekarang bisa di **hosting PHP biasa** (cPanel/shared hosting) yang menyediakan 
 1. Unggah proyek, arahkan *document root* domain ke folder **`public/`**.
 2. Buat database MySQL di panel hosting, isi `.env`: `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://domainmu`,
    data `DB_...`, dan `TRUST_PROXY=1` bila di belakang Cloudflare/proxy.
-3. Jalankan `composer install --no-dev --optimize-autoloader`, `php artisan key:generate`, `php artisan migrate --seed --force`,
-   lalu `php artisan config:cache`.
+3. Jalankan `composer install --no-dev --optimize-autoloader`, `php artisan key:generate`, `php artisan toko:admin-path`,
+   `php artisan migrate --seed --force`, lalu `php artisan config:cache`. (Setelah `config:cache`, mengganti `.env`
+   termasuk `ADMIN_PATH` baru berlaku setelah `php artisan config:cache` dijalankan lagi.)
 4. **Wajib HTTPS** (biasanya ada SSL gratis di panel hosting).
 5. Cadangkan rutin: `php artisan toko:backup` (atau fitur backup MySQL di panel hosting) dan salin folder `storage/app/uploads/`.
 
 ## Batasan (jujur)
 
-- Satu akun admin (pemilik). Belum ada banyak akun/peran.
+- Satu akun admin (pemilik). Belum ada banyak akun/peran, jadi kasir memakai akun pemilik.
+- Alamat admin rahasia menyembunyikan pintunya, tapi yang menjaga tetap **kata sandi**. Pakai kata sandi yang kuat.
+- Resi dicetak lewat dialog cetak browser (bukan langsung ke printer). Kamera sebagai scanner hanya di browser tertentu dan wajib HTTPS.
 - Konfirmasi pesanan masih manual lewat WhatsApp; belum ada notifikasi otomatis ke pemilik.
 - Belum ada pembayaran online; QRIS/transfer dikonfirmasi manual oleh pemilik.
 - Data dari database Node.js lama (`data/toko.db`) tidak ikut pindah otomatis; versi ini mulai dari data awal.

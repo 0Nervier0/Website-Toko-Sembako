@@ -16,7 +16,7 @@ class SecurityHeaders
             'X-Content-Type-Options' => 'nosniff',
             'X-Frame-Options' => 'DENY',
             'Referrer-Policy' => 'strict-origin-when-cross-origin',
-            'Permissions-Policy' => 'camera=(), microphone=(), geolocation=()',
+            'Permissions-Policy' => 'camera=(self), microphone=(), geolocation=()',
         ]);
         $response->headers->remove('X-Powered-By');
         if (! headers_sent()) {

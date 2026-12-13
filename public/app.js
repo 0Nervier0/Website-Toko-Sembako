@@ -13,6 +13,8 @@ const cart = new Map();
 let selectedCategory = 'Semua';
 let adminTab = 'overview';
 let adminUnlocked = false;
+// Halaman admin hanya dibuka lewat alamat rahasia (ADMIN_PATH); server menandainya dengan meta ini
+const IS_ADMIN_PAGE = Boolean(document.querySelector('meta[name="toko-admin"]'));
 let lastShopLoad = 0;
 
 const formatPrice = amount => new Intl.NumberFormat(SHOP.currency, { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(amount).replace('Rp', 'Rp ');
@@ -500,6 +502,8 @@ $('statusForm').addEventListener('submit', async e => {
 /* ---------- Laporan ---------- */
 const orderDate = order => new Date(order.confirmedAt || order.createdAt);
 const isPaid = order => order.status === 'paid';
+const isStoreSale = order => order.channel === 'store';
+const channelLabel = order => (isStoreSale(order) ? 'Toko' : 'Online');
 const incomeToday = () => { const today = wib().date; return ORDERS.filter(o => isPaid(o) && wib(orderDate(o)).date === today).reduce((s, o) => s + o.total, 0); };
 const incomeMonth = () => { const month = wib().date.slice(0, 7); return ORDERS.filter(o => isPaid(o) && wib(orderDate(o)).date.slice(0, 7) === month).reduce((s, o) => s + o.total, 0); };
 
@@ -511,8 +515,8 @@ const csvCell = x => {
 };
 
 function exportCsv() {
-  const rows = [['ID Pesanan', 'Tanggal', 'Pelanggan', 'Nomor', 'Alamat', 'Rincian', 'Pembayaran', 'Status', 'Subtotal barang', 'Ongkir', 'Total']];
-  ORDERS.forEach(o => rows.push([o.id, new Date(o.createdAt).toLocaleString('id-ID'), o.customer.name, o.customer.phone, o.customer.address, o.items.map(i => `${i.name} x${i.qty}`).join(' | '), o.payment, o.status, o.subtotal, o.shipping, o.total]));
+  const rows = [['ID Pesanan', 'Tanggal', 'Saluran', 'Pelanggan', 'Nomor', 'Alamat', 'Rincian', 'Pembayaran', 'Status', 'Subtotal barang', 'Ongkir', 'Total']];
+  ORDERS.forEach(o => rows.push([o.id, new Date(o.createdAt).toLocaleString('id-ID'), channelLabel(o), o.customer.name, o.customer.phone, o.customer.address, o.items.map(i => `${i.name} x${i.qty}`).join(' | '), o.payment, o.status, o.subtotal, o.shipping, o.total]));
   rows.push([], ['Ringkasan pendapatan'], ['Hari ini', incomeToday()], ['Bulan ini', incomeMonth()]);
   const csv = '\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' }), url = URL.createObjectURL(blob), a = document.createElement('a');
@@ -522,10 +526,10 @@ function exportCsv() {
 
 function exportPdf() {
   const paid = ORDERS.filter(isPaid);
-  const body = paid.map(o => `<tr><td>${escapeHtml(o.id)}</td><td>${escapeHtml(orderDate(o).toLocaleString('id-ID'))}</td><td>${escapeHtml(o.customer.name)}</td><td>${escapeHtml(o.items.map(i => `${i.name} × ${i.qty}`).join(', '))}</td><td>${formatPrice(o.total)}</td></tr>`).join('') || '<tr><td colspan="5">Belum ada transaksi lunas.</td></tr>';
+  const body = paid.map(o => `<tr><td>${escapeHtml(o.id)}</td><td>${escapeHtml(orderDate(o).toLocaleString('id-ID'))}</td><td>${channelLabel(o)}</td><td>${escapeHtml(o.customer.name)}</td><td>${escapeHtml(o.items.map(i => `${i.name} × ${i.qty}`).join(', '))}</td><td>${formatPrice(o.total)}</td></tr>`).join('') || '<tr><td colspan="6">Belum ada transaksi lunas.</td></tr>';
   const win = window.open('', '_blank');
   if (!win) { alert('Izinkan pop-up untuk mencetak laporan PDF.'); return; }
-  win.document.write(`<!doctype html><html lang="id"><meta charset="utf-8"><title>Laporan ${escapeHtml(SHOP.name)}</title><style>body{font:13px Arial,sans-serif;color:#3a1417;padding:28px}h1{margin:0 0 5px}p{color:#7b6264}section{display:flex;gap:25px;margin:25px 0}section div{padding:15px;background:#fdeeee;border-radius:8px;min-width:160px}b{display:block;margin-top:7px;font-size:18px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd;font-size:11px}th{background:#fbdcdc}</style><h1>Laporan Penjualan · ${escapeHtml(SHOP.name)}</h1><p>Dicetak ${new Date().toLocaleString('id-ID')} · Pendapatan dihitung dari pesanan berstatus lunas, termasuk ongkir.</p><section><div>Pendapatan hari ini<b>${formatPrice(incomeToday())}</b></div><div>Akumulasi bulan ini<b>${formatPrice(incomeMonth())}</b></div></section><table><thead><tr><th>Pesanan</th><th>Waktu lunas</th><th>Pelanggan</th><th>Barang</th><th>Total</th></tr></thead><tbody>${body}</tbody></table><p>Pilih “Simpan sebagai PDF” pada dialog cetak.</p></html>`);
+  win.document.write(`<!doctype html><html lang="id"><meta charset="utf-8"><title>Laporan ${escapeHtml(SHOP.name)}</title><style>body{font:13px Arial,sans-serif;color:#3a1417;padding:28px}h1{margin:0 0 5px}p{color:#7b6264}section{display:flex;gap:25px;margin:25px 0}section div{padding:15px;background:#fdeeee;border-radius:8px;min-width:160px}b{display:block;margin-top:7px;font-size:18px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd;font-size:11px}th{background:#fbdcdc}</style><h1>Laporan Penjualan · ${escapeHtml(SHOP.name)}</h1><p>Dicetak ${new Date().toLocaleString('id-ID')} · Pendapatan dihitung dari pesanan berstatus lunas, termasuk ongkir.</p><section><div>Pendapatan hari ini<b>${formatPrice(incomeToday())}</b></div><div>Akumulasi bulan ini<b>${formatPrice(incomeMonth())}</b></div></section><table><thead><tr><th>Pesanan</th><th>Waktu lunas</th><th>Saluran</th><th>Pelanggan</th><th>Barang</th><th>Total</th></tr></thead><tbody>${body}</tbody></table><p>Pilih “Simpan sebagai PDF” pada dialog cetak.</p></html>`);
   win.document.close();
   setTimeout(() => { win.focus(); win.print(); }, 400); // dipanggil dari halaman ini (skrip inline diblokir CSP)
 }
@@ -534,16 +538,29 @@ function exportPdf() {
 function renderAdminAuth(message = '') {
   $('adminTabs').hidden = true;
   $('adminLogout').hidden = true;
-  $('adminContent').innerHTML = `<section class="owner-auth-card"><div class="owner-lock">⌑</div><span class="eyebrow">AKSES PEMILIK</span><h2>Masuk ke panel admin</h2><p>Masukkan kata sandi owner untuk melanjutkan.</p><form id="ownerAuthForm"><label class="field">Kata sandi<input type="password" name="password" required minlength="8" maxlength="200" autocomplete="current-password" placeholder="Kata sandi owner"></label><div id="ownerAuthError" class="form-error" role="alert">${escapeHtml(message)}</div><button class="button button-dark" type="submit">Masuk<span>→</span></button></form><small class="owner-auth-note">Lupa kata sandi? Atur ulang lewat server dengan perintah <code>npm run set-password</code>.</small></section>`;
+  $('adminContent').innerHTML = `<section class="owner-auth-card"><div class="owner-lock">⌑</div><span class="eyebrow">AKSES PEMILIK</span><h2>Masuk ke panel admin</h2><p>Masukkan kata sandi owner untuk melanjutkan.</p><form id="ownerAuthForm"><label class="field">Kata sandi<input type="password" name="password" required minlength="8" maxlength="200" autocomplete="current-password" placeholder="Kata sandi owner"></label><div id="ownerAuthError" class="form-error" role="alert">${escapeHtml(message)}</div><button class="button button-dark" type="submit">Masuk<span>→</span></button></form><small class="owner-auth-note">Lupa kata sandi? Atur ulang lewat server dengan perintah <code>php artisan toko:password</code>.</small></section>`;
 }
 
 function statusBadge(o) {
   return o.status === 'paid' ? '<span class="status paid">Lunas</span>' : o.status === 'cancelled' ? '<span class="status cancelled">Batal</span>' : '<span class="status pending">Menunggu</span>';
 }
 
+function orderActions(o) {
+  const id = escapeHtml(o.id);
+  let html = '<div class="order-buttons">';
+  if (o.status === 'pending') html += `<button data-order="paid" data-id="${id}">Tandai lunas</button><button class="cancel-order" data-order="cancelled" data-id="${id}">Batal</button>`;
+  else if (isStoreSale(o) && o.status === 'paid') html += `<button class="cancel-order" data-order="cancelled" data-id="${id}">Batalkan</button>`;
+  return `${html}<button data-receipt="${id}">Cetak resi</button></div>`;
+}
+
 function ordersTable(list) {
-  if (!list.length) return '<div class="admin-empty">Belum ada pesanan. Pesanan pelanggan dari perangkat mana pun akan muncul di sini.</div>';
-  return `<div class="table-scroll"><table class="admin-table"><thead><tr><th>Pesanan</th><th>Pelanggan</th><th>Barang</th><th>Total</th><th>Status</th></tr></thead><tbody>${list.map(o => `<tr><td><b>${escapeHtml(o.id)}</b><small>${new Date(o.createdAt).toLocaleString('id-ID')}</small></td><td>${escapeHtml(o.customer.name)}<small>${escapeHtml(o.customer.phone)}</small><small>${escapeHtml(o.customer.address)}</small></td><td>${o.items.map(i => `${escapeHtml(i.name)} × ${i.qty}`).join('<br>')}<small>${escapeHtml(o.delivery)} · ${escapeHtml(o.payment)}</small>${o.note ? `<small>Catatan: ${escapeHtml(o.note)}</small>` : ''}</td><td><b>${formatPrice(o.total)}</b><small>Ongkir ${formatPrice(o.shipping)}</small></td><td>${statusBadge(o)}${o.status === 'pending' ? `<div class="order-buttons"><button data-order="paid" data-id="${escapeHtml(o.id)}">Tandai lunas</button><button class="cancel-order" data-order="cancelled" data-id="${escapeHtml(o.id)}">Batal</button></div>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  if (!list.length) return '<div class="admin-empty">Belum ada pesanan. Pesanan online dan penjualan di toko akan muncul di sini.</div>';
+  return `<div class="table-scroll"><table class="admin-table"><thead><tr><th>Pesanan</th><th>Pelanggan</th><th>Barang</th><th>Total</th><th>Status</th></tr></thead><tbody>${list.map(o => {
+    const store = isStoreSale(o);
+    const customer = `${escapeHtml(o.customer.name)}${o.customer.phone ? `<small>${escapeHtml(o.customer.phone)}</small>` : ''}${o.customer.address ? `<small>${escapeHtml(o.customer.address)}</small>` : ''}`;
+    const cash = store && o.cashReceived != null ? `<small>Bayar ${formatPrice(o.cashReceived)} · kembali ${formatPrice(o.change || 0)}</small>` : '';
+    return `<tr><td><span class="channel-badge${store ? ' store' : ''}">${channelLabel(o)}</span><b>${escapeHtml(o.id)}</b><small>${new Date(o.createdAt).toLocaleString('id-ID')}</small></td><td>${customer}</td><td>${o.items.map(i => `${escapeHtml(i.name)} × ${i.qty}`).join('<br>')}<small>${escapeHtml(o.delivery)} · ${escapeHtml(o.payment)}</small>${o.note ? `<small>Catatan: ${escapeHtml(o.note)}</small>` : ''}</td><td><b>${formatPrice(o.total)}</b>${store ? cash : `<small>Ongkir ${formatPrice(o.shipping)}</small>`}</td><td>${statusBadge(o)}${orderActions(o)}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
 }
 
 let adminQuery = '', adminSort = 'default', adminCat = 'Semua';
@@ -551,7 +568,7 @@ const ADMIN_SORTS = [['default', 'Urutan katalog'], ['name-asc', 'Nama A–Z'], 
 
 function filteredAdminProducts() {
   const q = adminQuery.trim().toLocaleLowerCase('id');
-  let list = PRODUCTS.filter(p => (adminCat === 'Semua' || p.category === adminCat) && (!q || p.name.toLocaleLowerCase('id').includes(q) || p.unit.toLocaleLowerCase('id').includes(q) || (p.variants || []).some(v => v.label.toLocaleLowerCase('id').includes(q))));
+  let list = PRODUCTS.filter(p => (adminCat === 'Semua' || p.category === adminCat) && (!q || p.name.toLocaleLowerCase('id').includes(q) || p.unit.toLocaleLowerCase('id').includes(q) || (p.barcode || '').toLocaleLowerCase('id').includes(q) || (p.variants || []).some(v => v.label.toLocaleLowerCase('id').includes(q) || (v.barcode || '').toLocaleLowerCase('id').includes(q))));
   const cmp = {
     'name-asc': (a, b) => a.name.localeCompare(b.name, 'id'),
     'name-desc': (a, b) => b.name.localeCompare(a.name, 'id'),
@@ -565,8 +582,13 @@ function filteredAdminProducts() {
   return list;
 }
 
+function barcodeNote(p) {
+  const codes = hasVariants(p) ? p.variants.filter(v => v.barcode).map(v => `${v.label}: ${v.barcode}`) : (p.barcode ? [p.barcode] : []);
+  return codes.length ? `<small class="barcode-note">▥ ${escapeHtml(codes.join(' · '))}</small>` : '';
+}
+
 function adminProductRow(p) {
-  return `<tr><td><b>${p.image ? '▧ ' : `${escapeHtml(p.emoji || '')} `}${escapeHtml(p.name)}</b><small>${hasVariants(p) ? `${p.variants.length} varian: ${escapeHtml(p.variants.map(v => v.label).join(', '))}` : escapeHtml(p.unit)}${p.image ? ' · foto tersedia' : ''}</small></td><td>${escapeHtml(p.category)}</td><td>${hasVariants(p) && p.variants.length > 1 ? '<small class="price-from">mulai</small> ' : ''}${onSale(p) ? `<b class="admin-sale">${formatPrice(p.discountPrice)}</b> <span class="admin-sale-pill">−${discountPercent(p)}%</span><br><s class="price-old">${formatPrice(p.price)}</s>` : `<b>${formatPrice(p.price)}</b>`}</td><td><b>${p.stock}</b> ${isPreorder(p) ? '· pre-order' : '· tersedia'}</td><td><button class="small-action" data-edit-product="${escapeHtml(p.id)}">Ubah</button><button class="small-action danger" data-delete-product="${escapeHtml(p.id)}">Hapus</button></td></tr>`;
+  return `<tr><td><b>${p.image ? '▧ ' : `${escapeHtml(p.emoji || '')} `}${escapeHtml(p.name)}</b><small>${hasVariants(p) ? `${p.variants.length} varian: ${escapeHtml(p.variants.map(v => v.label).join(', '))}` : escapeHtml(p.unit)}${p.image ? ' · foto tersedia' : ''}</small>${barcodeNote(p)}</td><td>${escapeHtml(p.category)}</td><td>${hasVariants(p) && p.variants.length > 1 ? '<small class="price-from">mulai</small> ' : ''}${onSale(p) ? `<b class="admin-sale">${formatPrice(p.discountPrice)}</b> <span class="admin-sale-pill">−${discountPercent(p)}%</span><br><s class="price-old">${formatPrice(p.price)}</s>` : `<b>${formatPrice(p.price)}</b>`}</td><td><b>${p.stock}</b> ${isPreorder(p) ? '· pre-order' : '· tersedia'}</td><td><button class="small-action" data-edit-product="${escapeHtml(p.id)}">Ubah</button><button class="small-action danger" data-delete-product="${escapeHtml(p.id)}">Hapus</button></td></tr>`;
 }
 
 function updateAdminProductTable() {
@@ -579,7 +601,7 @@ function updateAdminProductTable() {
 
 function productAdminHtml() {
   if (adminCat !== 'Semua' && !CATEGORIES.includes(adminCat)) adminCat = 'Semua';
-  return `<div class="admin-welcome"><div><span class="eyebrow">KATALOG</span><h2>Barang & kategori</h2><p>Perubahan langsung tampil bagi semua pembeli.</p></div><button class="admin-action primary" id="addProduct">＋ Tambah barang</button></div><div id="productFormSlot"></div><div class="admin-toolbar"><label class="admin-search"><span aria-hidden="true">⌕</span><input id="adminProductSearch" type="search" placeholder="Cari nama atau satuan barang…" value="${escapeHtml(adminQuery)}" aria-label="Cari barang"></label><label class="admin-select"><span>Kategori</span><select id="adminProductCat" aria-label="Filter kategori"><option value="Semua">Semua kategori</option>${CATEGORIES.map(c => `<option value="${escapeHtml(c)}" ${adminCat === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}</select></label><label class="admin-select"><span>Urutkan</span><select id="adminProductSort" aria-label="Urutkan barang">${ADMIN_SORTS.map(([v, l]) => `<option value="${v}" ${adminSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><span id="adminResultCount" class="admin-count"></span></div><div class="table-scroll"><table class="admin-table product-admin-table"><thead><tr><th>Barang</th><th>Kategori</th><th>Harga</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="adminProductBody"></tbody></table></div><section class="category-admin"><div class="admin-section-head"><div><h3>Kategori</h3><p>Tambah, ganti nama, atau hapus kategori kosong.</p></div><button class="admin-action" id="addCategory">＋ Kategori</button></div><div class="category-chips">${CATEGORIES.map(c => `<div class="category-chip"><span>${escapeHtml(c)}</span><button data-rename-category="${escapeHtml(c)}" title="Ubah nama">✎</button><button data-delete-category="${escapeHtml(c)}" title="Hapus">×</button></div>`).join('')}</div></section>`;
+  return `<div class="admin-welcome"><div><span class="eyebrow">KATALOG</span><h2>Barang & kategori</h2><p>Perubahan langsung tampil bagi semua pembeli.</p></div><button class="admin-action primary" id="addProduct">＋ Tambah barang</button></div><div id="productFormSlot"></div><div class="admin-toolbar"><label class="admin-search"><span aria-hidden="true">⌕</span><input id="adminProductSearch" type="search" placeholder="Cari nama, satuan, atau barcode…" value="${escapeHtml(adminQuery)}" aria-label="Cari barang"></label><label class="admin-select"><span>Kategori</span><select id="adminProductCat" aria-label="Filter kategori"><option value="Semua">Semua kategori</option>${CATEGORIES.map(c => `<option value="${escapeHtml(c)}" ${adminCat === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}</select></label><label class="admin-select"><span>Urutkan</span><select id="adminProductSort" aria-label="Urutkan barang">${ADMIN_SORTS.map(([v, l]) => `<option value="${v}" ${adminSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><span id="adminResultCount" class="admin-count"></span></div><div class="table-scroll"><table class="admin-table product-admin-table"><thead><tr><th>Barang</th><th>Kategori</th><th>Harga</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="adminProductBody"></tbody></table></div><section class="category-admin"><div class="admin-section-head"><div><h3>Kategori</h3><p>Tambah, ganti nama, atau hapus kategori kosong.</p></div><button class="admin-action" id="addCategory">＋ Kategori</button></div><div class="category-chips">${CATEGORIES.map(c => `<div class="category-chip"><span>${escapeHtml(c)}</span><button data-rename-category="${escapeHtml(c)}" title="Ubah nama">✎</button><button data-delete-category="${escapeHtml(c)}" title="Hapus">×</button></div>`).join('')}</div></section>`;
 }
 
 function settingsHtml() {
@@ -599,6 +621,7 @@ function renderProfilePhotoGrid() {
 }
 
 function renderAdmin() {
+  stopCashierCamera();
   if (!adminUnlocked) { renderAdminAuth(); return; }
   $('adminTabs').hidden = false;
   $('adminLogout').hidden = false;
@@ -608,7 +631,12 @@ function renderAdmin() {
     const pending = ORDERS.filter(o => o.status === 'pending').length;
     main.innerHTML = `<div class="admin-welcome"><div><span class="eyebrow">DASHBOARD WARUNG</span><h2>Halo, ${escapeHtml(SHOP.name)} 👋</h2><p>Ringkasan penjualan dari pesanan yang sudah ditandai lunas.</p></div>${exportButtons}</div><div class="metric-grid"><article class="metric-card"><span>Pendapatan hari ini</span><b>${formatPrice(incomeToday())}</b><small>Pesanan lunas hari ini</small></article><article class="metric-card"><span>Akumulasi bulan ini</span><b>${formatPrice(incomeMonth())}</b><small>${new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })}</small></article><article class="metric-card"><span>Menunggu konfirmasi</span><b>${pending}</b><small>Periksa dan perbarui status pesanan</small></article><article class="metric-card promo-metric"><span>Promo ongkir aktif</span><b>${formatPrice(SHOP.shippingFee).replace(/Rp\s+/, 'Rp')}</b><small>Seluruh area satu kecamatan</small></article></div><div class="admin-section"><div class="admin-section-head"><div><h3>Pesanan terbaru</h3><p>Tandai lunas setelah pembayaran diterima.</p></div><button class="text-button" data-goto="orders">Lihat semua →</button></div>${ordersTable(ORDERS.slice(0, 5))}</div><div class="storage-note">Data tersimpan di server. Pesanan dari semua perangkat muncul di sini; segarkan dengan membuka ulang panel.</div>`;
   } else if (adminTab === 'orders') {
-    main.innerHTML = `<div class="admin-welcome"><div><span class="eyebrow">TRANSAKSI</span><h2>Pesanan & pendapatan</h2><p>Pendapatan dihitung dari pesanan bertanda “Lunas”, termasuk ongkir.</p></div>${exportButtons}</div><div class="metric-grid compact"><article class="metric-card"><span>Pendapatan hari ini</span><b>${formatPrice(incomeToday())}</b></article><article class="metric-card"><span>Akumulasi bulan ini</span><b>${formatPrice(incomeMonth())}</b></article></div><button class="admin-action" data-refresh-orders>↻ Segarkan pesanan</button>${ordersTable(ORDERS)}`;
+    main.innerHTML = `<div class="admin-welcome"><div><span class="eyebrow">TRANSAKSI</span><h2>Pesanan & pendapatan</h2><p>Pendapatan dihitung dari pesanan bertanda “Lunas”, termasuk ongkir.</p></div>${exportButtons}</div><div class="metric-grid compact"><article class="metric-card"><span>Pendapatan hari ini</span><b>${formatPrice(incomeToday())}</b></article><article class="metric-card"><span>Akumulasi bulan ini</span><b>${formatPrice(incomeMonth())}</b></article></div><div class="admin-toolbar"><button class="admin-action" data-refresh-orders>↻ Segarkan pesanan</button><label class="admin-select"><span>Saluran</span><select id="orderChannel" aria-label="Filter saluran pesanan">${[['all', 'Semua'], ['online', 'Online'], ['store', 'Toko']].map(([v, l]) => `<option value="${v}" ${orderChannel === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>${receiptWidthSelect()}</div>${ordersTable(ORDERS.filter(o => orderChannel === 'all' || o.channel === orderChannel))}`;
+  } else if (adminTab === 'cashier') {
+    main.innerHTML = cashierHtml();
+    updateCashier();
+    setupCashierCamera();
+    $('cashierInput')?.focus();
   } else if (adminTab === 'products') {
     main.innerHTML = productAdminHtml();
     updateAdminProductTable();
@@ -618,8 +646,217 @@ function renderAdmin() {
   }
 }
 
+/* ---------- Kasir toko (penjualan offline) ---------- */
+let orderChannel = 'all';
+const sale = new Map(); // kunci keranjang -> jumlah
+const saleForm = { payment: 'Tunai', cash: '', name: '', note: '' };
+const STORE_PAYMENTS = ['Tunai', 'Transfer', 'QRIS'];
+const saleTotal = () => [...sale.entries()].reduce((s, [key, n]) => { const l = lineOf(key); return s + (l ? unitPrice(l) * n : 0); }, 0);
+
+// Semua baris yang bisa dijual: barang biasa, atau tiap varian
+function saleCandidates() {
+  return PRODUCTS.flatMap(p => (hasVariants(p) ? p.variants.map(v => lineOf(keyOf(p.id, v.id))) : [lineOf(p.id)])).filter(Boolean);
+}
+const lineBarcode = l => (l.v ? l.v.barcode : l.p.barcode) || '';
+const lineTitle = l => (l.v ? `${l.name} (${l.unit})` : l.name);
+
+function cashierHtml() {
+  const today = wib().date;
+  const todays = ORDERS.filter(o => isStoreSale(o) && wib(new Date(o.createdAt)).date === today);
+  const todayTotal = todays.filter(isPaid).reduce((s, o) => s + o.total, 0);
+  return `<div class="admin-welcome"><div><span class="eyebrow">KASIR TOKO</span><h2>Penjualan di toko</h2><p>Scan barcode atau ketik nama barang. Stok langsung berkurang saat penjualan disimpan.</p></div>${receiptWidthSelect()}</div>
+<div class="cashier-grid"><section class="cashier-main"><form id="cashierScanForm" class="cashier-scan" autocomplete="off"><label class="admin-search"><span aria-hidden="true">▥</span><input id="cashierInput" placeholder="Scan barcode atau ketik nama barang…" aria-label="Scan barcode atau cari barang" enterkeyhint="done"></label><button type="button" class="admin-action" id="cashierCamera" hidden>Scan pakai kamera</button></form><div id="cashierMsg" class="cashier-msg" role="status" aria-live="polite"></div><div id="cashierResults" class="cashier-results"></div><div id="cashierCameraBox" class="cashier-camera" hidden><video id="cashierVideo" playsinline muted></video><button type="button" class="small-action" id="cashierCameraStop">Tutup kamera</button></div><div id="cashierLines" class="cashier-lines"></div></section>
+<aside class="cashier-side admin-form"><div class="cashier-total"><span>Total belanja</span><b id="cashierTotal">${formatPrice(0)}</b></div><div class="cashier-pay" role="radiogroup" aria-label="Cara bayar">${STORE_PAYMENTS.map(m => `<label class="cashier-pay-option"><input type="radio" name="salePayment" value="${m}" ${saleForm.payment === m ? 'checked' : ''}><span>${m}</span></label>`).join('')}</div><label id="cashierCashField">Uang diterima<input id="cashierCash" type="number" min="0" step="500" inputmode="numeric" placeholder="Kosongkan bila uang pas" value="${escapeHtml(saleForm.cash)}"></label><div class="cashier-change" id="cashierChangeRow"><span>Kembalian</span><b id="cashierChange">${formatPrice(0)}</b></div><label>Nama pembeli (opsional)<input id="cashierName" maxlength="80" value="${escapeHtml(saleForm.name)}" placeholder="Pembeli di toko"></label><label>Catatan (opsional)<input id="cashierNote" maxlength="300" value="${escapeHtml(saleForm.note)}"></label><div id="cashierError" class="form-error" role="alert"></div><button type="button" class="button button-dark" id="cashierSave">Simpan & cetak resi <span>→</span></button><button type="button" class="text-button" id="cashierClear">Kosongkan keranjang kasir</button></aside></div>
+<div class="admin-section cashier-today"><div class="admin-section-head"><div><h3>Penjualan toko hari ini</h3><p>${todays.length} transaksi · ${formatPrice(todayTotal)} lunas</p></div></div>${ordersTable(todays)}</div>`;
+}
+
+function cashierMessage(text, bad = false) {
+  const box = $('cashierMsg');
+  if (!box) return;
+  box.textContent = text;
+  box.classList.toggle('bad', bad);
+}
+
+function updateCashier() {
+  const box = $('cashierLines');
+  if (!box) return;
+  for (const key of [...sale.keys()]) if (!lineOf(key)) sale.delete(key); // barang/varian sudah dihapus
+  box.innerHTML = sale.size
+    ? [...sale.entries()].map(([key, n]) => {
+      const l = lineOf(key), k = escapeHtml(key);
+      return `<div class="cashier-line"><div class="cashier-line-name"><b>${escapeHtml(lineTitle(l))}</b><small>${formatPrice(unitPrice(l))}${onSale(l) ? ` · diskon dari ${formatPrice(l.price)}` : ''} · stok ${l.stock}</small></div><div class="cashier-qty"><button type="button" data-sale-dec="${k}" aria-label="Kurangi">−</button><span>${n}</span><button type="button" data-sale-inc="${k}" aria-label="Tambah">+</button></div><b class="cashier-line-total">${formatPrice(unitPrice(l) * n)}</b><button type="button" class="small-action danger" data-sale-del="${k}" aria-label="Hapus baris">×</button></div>`;
+    }).join('')
+    : '<div class="admin-empty">Belum ada barang. Scan barcode atau cari nama barang untuk mulai.</div>';
+  const total = saleTotal();
+  $('cashierTotal').textContent = formatPrice(total);
+  const cashMode = saleForm.payment === 'Tunai';
+  $('cashierCashField').hidden = !cashMode;
+  $('cashierChangeRow').hidden = !cashMode;
+  if (cashMode) {
+    const cash = saleForm.cash === '' ? total : Number(saleForm.cash);
+    const change = cash - total;
+    $('cashierChange').textContent = change < 0 ? `kurang ${formatPrice(-change)}` : formatPrice(change);
+    $('cashierChangeRow').classList.toggle('bad', change < 0);
+  }
+  $('cashierSave').disabled = !sale.size;
+}
+
+function addSaleLine(key, qty = 1) {
+  const l = lineOf(key);
+  if (!l) return;
+  const next = (sale.get(key) || 0) + qty;
+  if (next > l.stock) {
+    cashierMessage(l.stock <= 0 ? `Stok ${lineTitle(l)} di sistem 0. Perbarui stoknya di tab Barang & kategori dulu.` : `Stok ${lineTitle(l)} di sistem tinggal ${l.stock}.`, true);
+    return;
+  }
+  if (next < 1) sale.delete(key); else sale.set(key, next);
+  if (qty > 0) cashierMessage(`✓ ${lineTitle(l)} ditambahkan (${next}).`);
+  updateCashier();
+}
+
+function showCashierResults(text) {
+  const out = $('cashierResults');
+  if (!out) return [];
+  const q = text.trim().toLocaleLowerCase('id');
+  if (q.length < 2) { out.innerHTML = ''; return []; }
+  const found = saleCandidates().filter(l => lineTitle(l).toLocaleLowerCase('id').includes(q) || lineBarcode(l).toLocaleLowerCase('id').startsWith(q)).slice(0, 8);
+  out.innerHTML = found.map(l => `<button type="button" class="cashier-result" data-sale-add="${escapeHtml(l.key)}"><span>${escapeHtml(lineTitle(l))}<small>${lineBarcode(l) ? `▥ ${escapeHtml(lineBarcode(l))} · ` : ''}stok ${l.stock}</small></span><b>${formatPrice(unitPrice(l))}</b></button>`).join('');
+  return found;
+}
+
+// Enter dari scanner atau keyboard: cocokkan barcode dulu, lalu nama barang
+function cashierLookup(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return;
+  const code = text.toUpperCase();
+  const match = saleCandidates().find(l => lineBarcode(l) === code);
+  const input = $('cashierInput');
+  if (match) {
+    addSaleLine(match.key);
+    if (input) input.value = '';
+    showCashierResults('');
+    return;
+  }
+  const found = showCashierResults(text);
+  if (found.length === 1) {
+    addSaleLine(found[0].key);
+    if (input) input.value = '';
+    showCashierResults('');
+  } else if (!found.length) {
+    cashierMessage(`Barang dengan kode atau nama “${text}” tidak ditemukan. Tambahkan barcode-nya di tab Barang & kategori.`, true);
+    if (input) input.select();
+  } else {
+    cashierMessage('Ada beberapa barang yang cocok. Pilih salah satu di bawah.');
+  }
+}
+
+async function saveSale() {
+  const err = $('cashierError'), button = $('cashierSave');
+  err.textContent = '';
+  if (!sale.size) { err.textContent = 'Belum ada barang di kasir.'; return; }
+  const body = {
+    items: [...sale.entries()].map(([key, qty]) => ({ ...splitKey(key), qty })),
+    payment: saleForm.payment,
+    cashReceived: saleForm.payment === 'Tunai' && saleForm.cash !== '' ? Number(saleForm.cash) : null,
+    customerName: saleForm.name.trim(),
+    note: saleForm.note.trim(),
+  };
+  button.disabled = true;
+  try {
+    const { order } = await adminCall('/sales', { method: 'POST', body });
+    ORDERS = [order, ...ORDERS.filter(o => o.id !== order.id)];
+    sale.clear();
+    Object.assign(saleForm, { cash: '', name: '', note: '' });
+    await refreshShop().catch(() => {}); // stok berkurang di server
+    renderAdmin();
+    cashierMessage(`✓ Penjualan ${order.id} tersimpan.`);
+    printReceipt(order);
+  } catch (error) {
+    if (error.status !== 401) { err.textContent = error.message; button.disabled = false; }
+  }
+}
+
+/* Scan pakai kamera: hanya muncul bila browser mendukung BarcodeDetector (Chrome Android, dll.) dan situs memakai HTTPS */
+let cameraStream = null, cameraTimer = null, lastCameraCode = '', lastCameraAt = 0;
+function setupCashierCamera() {
+  const btn = $('cashierCamera');
+  if (btn) btn.hidden = !('BarcodeDetector' in window && window.isSecureContext && navigator.mediaDevices?.getUserMedia);
+}
+async function startCashierCamera() {
+  const box = $('cashierCameraBox'), video = $('cashierVideo');
+  try {
+    const wanted = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'itf', 'codabar', 'qr_code'];
+    const supported = await window.BarcodeDetector.getSupportedFormats();
+    const formats = wanted.filter(f => supported.includes(f));
+    if (!formats.length) throw new Error('Kamera perangkat ini belum bisa membaca barcode. Pakai scanner USB atau ketik kodenya.');
+    const detector = new window.BarcodeDetector({ formats });
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    video.srcObject = cameraStream;
+    await video.play();
+    box.hidden = false;
+    const tick = async () => {
+      if (!cameraStream) return;
+      try {
+        const [hit] = await detector.detect(video);
+        const now = Date.now();
+        if (hit?.rawValue && (hit.rawValue !== lastCameraCode || now - lastCameraAt > 1500)) {
+          lastCameraCode = hit.rawValue; lastCameraAt = now;
+          cashierLookup(hit.rawValue);
+        }
+      } catch { /* bingkai belum siap */ }
+      cameraTimer = setTimeout(tick, 250);
+    };
+    tick();
+  } catch (error) {
+    stopCashierCamera();
+    cashierMessage(error.name === 'NotAllowedError' ? 'Izin kamera ditolak. Izinkan kamera di pengaturan browser, atau pakai scanner USB.' : (error.message || 'Kamera tidak dapat dibuka.'), true);
+  }
+}
+function stopCashierCamera() {
+  clearTimeout(cameraTimer); cameraTimer = null;
+  if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
+  cameraStream = null;
+  const box = $('cashierCameraBox');
+  if (box) box.hidden = true;
+}
+
+/* ---------- Cetak resi (printer thermal 58/80 mm atau printer biasa) ---------- */
+const RECEIPT_KEY = 'toko-receipt-width'; // hanya pilihan ukuran kertas di perangkat ini
+const receiptWidth = () => { try { return localStorage.getItem(RECEIPT_KEY) === '80' ? '80' : '58'; } catch { return '58'; } };
+function receiptWidthSelect() {
+  const w = receiptWidth();
+  return `<label class="admin-select"><span>Kertas resi</span><select id="receiptWidth" aria-label="Ukuran kertas resi"><option value="58" ${w === '58' ? 'selected' : ''}>58 mm</option><option value="80" ${w === '80' ? 'selected' : ''}>80 mm</option></select></label>`;
+}
+const receiptDate = iso => `${new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso))} WIB`;
+
+function receiptHtml(o) {
+  const store = isStoreSale(o), p = SHOP.profile || {};
+  const row = (label, value, cls = '') => `<div class="r-row ${cls}"><span>${label}</span><span>${value}</span></div>`;
+  const status = { paid: 'LUNAS', pending: 'BELUM DIBAYAR', cancelled: 'DIBATALKAN' }[o.status] || o.status;
+  const items = o.items.map(i => `<div class="r-item"><div>${escapeHtml(i.name)}${i.unit ? ` (${escapeHtml(i.unit)})` : ''}</div>${row(`${i.qty} × ${formatPrice(i.price)}`, formatPrice(i.price * i.qty))}${i.listPrice > i.price ? `<div class="r-note">Hemat ${formatPrice((i.listPrice - i.price) * i.qty)}</div>` : ''}</div>`).join('');
+  const customer = store
+    ? (o.customer.name && o.customer.name !== 'Pembeli di toko' ? row('Pembeli', escapeHtml(o.customer.name)) : '')
+    : `${row('Penerima', escapeHtml(o.customer.name))}${row('No. HP', escapeHtml(o.customer.phone))}<div class="r-address">${escapeHtml(o.customer.address)}</div>${row('Antar', escapeHtml(o.delivery))}`;
+  const cash = store && o.cashReceived != null ? `${row('Bayar', formatPrice(o.cashReceived))}${row('Kembali', formatPrice(o.change || 0))}` : '';
+  return `<div class="receipt w${receiptWidth()}"><div class="r-head"><b>${escapeHtml(SHOP.name)}</b>${p.address ? `<div>${escapeHtml(p.address)}</div>` : ''}${SHOP.whatsappNumber ? `<div>WA ${escapeHtml(prettyPhone(SHOP.whatsappNumber))}</div>` : ''}</div><hr>${row('No.', escapeHtml(o.id))}${row('Tanggal', receiptDate(o.createdAt))}${row('Jenis', store ? 'Beli di toko' : 'Pesanan online')}${customer}<hr>${items}<hr>${store ? '' : `${row('Subtotal', formatPrice(o.subtotal))}${row('Ongkir', formatPrice(o.shipping))}`}${row('TOTAL', formatPrice(o.total), 'r-total')}${row('Pembayaran', escapeHtml(o.payment))}${cash}${row('Status', status)}${o.note ? `<div class="r-note">Catatan: ${escapeHtml(o.note)}</div>` : ''}<hr><div class="r-foot">Terima kasih sudah berbelanja!<br>Simpan resi ini sebagai bukti.</div></div>`;
+}
+
+function printReceipt(order) {
+  if (!order) return;
+  const area = $('receiptPrint');
+  area.innerHTML = receiptHtml(order);
+  // Ukuran halaman cetak mengikuti lebar kertas yang dipilih
+  let pageStyle = $('receiptPageStyle');
+  if (!pageStyle) { pageStyle = document.createElement('style'); pageStyle.id = 'receiptPageStyle'; document.head.append(pageStyle); }
+  pageStyle.textContent = `@media print{@page{size:${receiptWidth()}mm auto;margin:0}}`;
+  document.body.classList.add('printing-receipt');
+  const done = () => { document.body.classList.remove('printing-receipt'); area.innerHTML = ''; pageStyle.textContent = ''; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
+
 async function openAdmin() {
-  $('adminDialog').showModal();
+  if (!$('adminDialog').open) $('adminDialog').showModal();
   $('adminContent').innerHTML = '<div class="admin-empty">Memuat…</div>';
   try {
     const me = await api('/admin/me');
@@ -660,7 +897,7 @@ function showProductForm(product = null) {
   const slot = $('productFormSlot');
   const emojiOptions = [['', 'Tanpa emoji'], ['🛍️', 'Belanja'], ['🌾', 'Beras'], ['🥚', 'Telur'], ['🥬', 'Sayur'], ['🥕', 'Wortel'], ['🍅', 'Tomat'], ['🥛', 'Susu'], ['🍜', 'Mi'], ['💧', 'Minuman'], ['🍪', 'Snack'], ['🥐', 'Roti']];
   if (product?.emoji && !emojiOptions.some(x => x[0] === product.emoji)) emojiOptions.unshift([product.emoji, 'Emoji saat ini']);
-  slot.innerHTML = `<form class="admin-form product-form" id="productForm"><div class="admin-form-title"><b>${product ? 'Ubah barang' : 'Tambah barang baru'}</b><button type="button" class="text-button" id="cancelProduct">Tutup ×</button></div><div class="product-fields"><label>Nama barang<input name="name" required maxlength="80" value="${escapeHtml(product?.name || '')}" placeholder="Contoh: Telur ayam"></label><label>Harga (rupiah)<input name="price" type="number" min="0" step="100" required value="${product?.price ?? ''}" placeholder="0"></label><label class="discount-field">Harga diskon (opsional)<input name="discountPrice" type="number" min="0" step="100" value="${product?.discountPrice ?? ''}" placeholder="Kosongkan bila tidak diskon"><small id="discountHint">Harus lebih rendah dari harga normal. Barang diskon tampil merah dan disorot.</small></label><label>Satuan<input name="unit" required maxlength="40" value="${escapeHtml(product?.unit || '')}" placeholder="per bungkus, 1 kg"></label><label>Kategori<select name="category" required>${CATEGORIES.map(c => `<option ${product?.category === c ? 'selected' : ''} value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select></label><label>Stok tersedia<input name="stock" type="number" min="0" step="1" required value="${product?.stock ?? 0}"><small>Isi 0 untuk stok kosong. Sayur stok 0 menjadi pre-order untuk besok.</small></label><label>Emoji (opsional)<select name="emoji">${emojiOptions.map(([v, label]) => `<option value="${escapeHtml(v)}" ${product?.emoji === v ? 'selected' : ''}>${escapeHtml(v || '○')} ${label}</option>`).join('')}</select></label><label>Foto barang (opsional)<input id="productPhotoInput" type="file" accept="image/*"><small>Foto diperkecil otomatis; maksimal 8 MB.</small></label><div class="photo-editor"><img id="productPhotoPreview" src="${escapeHtml(photo.value)}" alt="Pratinjau foto" ${photo.value ? '' : 'hidden'}><span id="photoEmpty" ${photo.value ? 'hidden' : ''}>Belum ada foto</span><button type="button" class="small-action danger" id="removeProductPhoto" ${photo.value ? '' : 'hidden'}>Hapus foto</button></div><label>Label kecil (opsional)<input name="tag" maxlength="30" value="${escapeHtml(product?.tag || '')}" placeholder="Promo, Segar"></label><label class="full-field">Deskripsi barang (opsional)<textarea name="description" rows="2" maxlength="400" placeholder="Contoh: Minyak goreng sawit, kemasan pouch. Tampil di halaman detail.">${escapeHtml(product?.description || '')}</textarea></label><div class="variant-editor full-field" id="variantEditor"><div class="variant-editor-head"><div><b>Varian barang (opsional)</b><small>Contoh: 1 liter dan ½ liter dengan harga dan stok masing-masing. Bila ada varian, harga, satuan, dan stok di atas dihitung otomatis dari varian.</small></div><button type="button" class="small-action" id="addVariant">+ Tambah varian</button></div><div class="variant-rows" id="variantRows"></div></div></div><div id="productFormError" class="form-error" role="alert"></div><div class="form-actions"><button type="submit" class="admin-action primary">Simpan barang</button><button type="button" class="admin-action" id="cancelProduct2">Batal</button></div></form>`;
+  slot.innerHTML = `<form class="admin-form product-form" id="productForm"><div class="admin-form-title"><b>${product ? 'Ubah barang' : 'Tambah barang baru'}</b><button type="button" class="text-button" id="cancelProduct">Tutup ×</button></div><div class="product-fields"><label>Nama barang<input name="name" required maxlength="80" value="${escapeHtml(product?.name || '')}" placeholder="Contoh: Telur ayam"></label><label>Harga (rupiah)<input name="price" type="number" min="0" step="100" required value="${product?.price ?? ''}" placeholder="0"></label><label class="discount-field">Harga diskon (opsional)<input name="discountPrice" type="number" min="0" step="100" value="${product?.discountPrice ?? ''}" placeholder="Kosongkan bila tidak diskon"><small id="discountHint">Harus lebih rendah dari harga normal. Barang diskon tampil merah dan disorot.</small></label><label>Satuan<input name="unit" required maxlength="40" value="${escapeHtml(product?.unit || '')}" placeholder="per bungkus, 1 kg"></label><label>Kategori<select name="category" required>${CATEGORIES.map(c => `<option ${product?.category === c ? 'selected' : ''} value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select></label><label>Stok tersedia<input name="stock" type="number" min="0" step="1" required value="${product?.stock ?? 0}"><small>Isi 0 untuk stok kosong. Sayur stok 0 menjadi pre-order untuk besok.</small></label><label>Barcode (opsional)<input name="barcode" maxlength="32" autocomplete="off" value="${escapeHtml(product?.barcode || '')}" placeholder="Scan atau ketik kode"><small>Klik kolom ini lalu scan barangnya dengan scanner.</small></label><label>Emoji (opsional)<select name="emoji">${emojiOptions.map(([v, label]) => `<option value="${escapeHtml(v)}" ${product?.emoji === v ? 'selected' : ''}>${escapeHtml(v || '○')} ${label}</option>`).join('')}</select></label><label>Foto barang (opsional)<input id="productPhotoInput" type="file" accept="image/*"><small>Foto diperkecil otomatis; maksimal 8 MB.</small></label><div class="photo-editor"><img id="productPhotoPreview" src="${escapeHtml(photo.value)}" alt="Pratinjau foto" ${photo.value ? '' : 'hidden'}><span id="photoEmpty" ${photo.value ? 'hidden' : ''}>Belum ada foto</span><button type="button" class="small-action danger" id="removeProductPhoto" ${photo.value ? '' : 'hidden'}>Hapus foto</button></div><label>Label kecil (opsional)<input name="tag" maxlength="30" value="${escapeHtml(product?.tag || '')}" placeholder="Promo, Segar"></label><label class="full-field">Deskripsi barang (opsional)<textarea name="description" rows="2" maxlength="400" placeholder="Contoh: Minyak goreng sawit, kemasan pouch. Tampil di halaman detail.">${escapeHtml(product?.description || '')}</textarea></label><div class="variant-editor full-field" id="variantEditor"><div class="variant-editor-head"><div><b>Varian barang (opsional)</b><small>Contoh: 1 liter dan ½ liter dengan harga dan stok masing-masing. Bila ada varian, harga, satuan, dan stok di atas dihitung otomatis dari varian.</small></div><button type="button" class="small-action" id="addVariant">+ Tambah varian</button></div><div class="variant-rows" id="variantRows"></div></div></div><div id="productFormError" class="form-error" role="alert"></div><div class="form-actions"><button type="submit" class="admin-action primary">Simpan barang</button><button type="button" class="admin-action" id="cancelProduct2">Batal</button></div></form>`;
   const fileInput = $('productPhotoInput'), preview = $('productPhotoPreview'), empty = $('photoEmpty'), remove = $('removeProductPhoto');
   fileInput.addEventListener('change', async () => {
     if (!fileInput.files?.[0]) return;
@@ -685,12 +922,12 @@ function showProductForm(product = null) {
   priceInput.addEventListener('input', updateDiscountHint); discountInput.addEventListener('input', updateDiscountHint); updateDiscountHint();
   /* Editor varian */
   const variantRows = $('variantRows');
-  const derivedLabels = ['price', 'discountPrice', 'unit', 'stock'].map(n => slot.querySelector(`[name=${n}]`).closest('label'));
+  const derivedLabels = ['price', 'discountPrice', 'unit', 'stock', 'barcode'].map(n => slot.querySelector(`[name=${n}]`).closest('label'));
   const addVariantRow = (v = {}) => {
     const row = document.createElement('div');
     row.className = 'variant-row';
     row.dataset.id = v.id || '';
-    row.innerHTML = `<input class="v-label" maxlength="40" placeholder="Nama varian, mis. 1 liter" aria-label="Nama varian" value="${escapeHtml(v.label || '')}"><input class="v-price" type="number" min="0" step="100" placeholder="Harga" aria-label="Harga varian" value="${v.price ?? ''}"><input class="v-discount" type="number" min="0" step="100" placeholder="Harga diskon" aria-label="Harga diskon varian" value="${v.discountPrice ?? ''}"><input class="v-stock" type="number" min="0" step="1" placeholder="Stok" aria-label="Stok varian" value="${v.stock ?? 0}"><button type="button" class="small-action danger v-remove" aria-label="Hapus varian">×</button>`;
+    row.innerHTML = `<input class="v-label" maxlength="40" placeholder="Nama varian, mis. 1 liter" aria-label="Nama varian" value="${escapeHtml(v.label || '')}"><input class="v-price" type="number" min="0" step="100" placeholder="Harga" aria-label="Harga varian" value="${v.price ?? ''}"><input class="v-discount" type="number" min="0" step="100" placeholder="Harga diskon" aria-label="Harga diskon varian" value="${v.discountPrice ?? ''}"><input class="v-stock" type="number" min="0" step="1" placeholder="Stok" aria-label="Stok varian" value="${v.stock ?? 0}"><input class="v-barcode" maxlength="32" autocomplete="off" placeholder="Barcode" aria-label="Barcode varian" value="${escapeHtml(v.barcode || '')}"><button type="button" class="small-action danger v-remove" aria-label="Hapus varian">×</button>`;
     variantRows.append(row);
     syncVariantMode();
   };
@@ -703,8 +940,8 @@ function showProductForm(product = null) {
   $('addVariant').onclick = () => {
     if (!variantRows.children.length) {
       // Varian pertama diisi dari harga/satuan/stok yang sedang ada di form
-      const f = slot.querySelector('form');
-      addVariantRow({ label: f.unit.value.trim(), price: f.price.value === '' ? '' : Number(f.price.value), discountPrice: f.discountPrice.value === '' ? '' : Number(f.discountPrice.value), stock: Number(f.stock.value) || 0 });
+      const val = n => slot.querySelector(`[name=${n}]`).value;
+      addVariantRow({ label: val('unit').trim(), price: val('price') === '' ? '' : Number(val('price')), discountPrice: val('discountPrice') === '' ? '' : Number(val('discountPrice')), stock: Number(val('stock')) || 0, barcode: val('barcode') });
     }
     addVariantRow({});
     variantRows.lastElementChild.querySelector('.v-label').focus();
@@ -713,6 +950,10 @@ function showProductForm(product = null) {
   (product?.variants || []).forEach(addVariantRow);
   syncVariantMode();
   $('cancelProduct').onclick = $('cancelProduct2').onclick = () => { slot.innerHTML = ''; };
+  // Scanner mengetik kode lalu menekan Enter: jangan sampai form tersimpan sebelum waktunya
+  $('productForm').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.matches('input[name=barcode], .v-barcode')) e.preventDefault();
+  });
   $('productForm').onsubmit = async e => {
     e.preventDefault();
     const d = new FormData(e.currentTarget), err = $('productFormError'), submit = e.currentTarget.querySelector('[type=submit]');
@@ -722,9 +963,10 @@ function showProductForm(product = null) {
       price: r.querySelector('.v-price').value === '' ? NaN : Number(r.querySelector('.v-price').value),
       discountPrice: r.querySelector('.v-discount').value === '' ? null : Number(r.querySelector('.v-discount').value),
       stock: Number(r.querySelector('.v-stock').value) || 0,
+      barcode: r.querySelector('.v-barcode').value.trim(),
     }));
     if (rows.some(r => !r.label || !Number.isFinite(r.price))) { err.textContent = 'Setiap varian wajib punya nama dan harga.'; return; }
-    const body = { name: d.get('name').trim(), price: Number(d.get('price') ?? rows[0]?.price ?? 0), discountPrice: d.get('discountPrice') ? Number(d.get('discountPrice')) : null, unit: (d.get('unit') || rows[0]?.label || '').trim(), category: d.get('category'), stock: Number(d.get('stock') ?? 0), emoji: d.get('emoji'), tag: d.get('tag').trim(), description: String(d.get('description') || '').trim(), variants: rows, color: product?.color };
+    const body = { name: d.get('name').trim(), price: Number(d.get('price') ?? rows[0]?.price ?? 0), discountPrice: d.get('discountPrice') ? Number(d.get('discountPrice')) : null, unit: (d.get('unit') || rows[0]?.label || '').trim(), category: d.get('category'), stock: Number(d.get('stock') ?? 0), emoji: d.get('emoji'), tag: d.get('tag').trim(), description: String(d.get('description') || '').trim(), barcode: String(d.get('barcode') || '').trim(), variants: rows, color: product?.color };
     if (photo.changed) body.image = photo.value;
     submit.disabled = true; err.textContent = '';
     try {
@@ -744,8 +986,12 @@ async function changeOrderStatus(id, status) {
   renderAdmin();
 }
 
-$('openAdmin').addEventListener('click', openAdmin);
 $('closeAdmin').addEventListener('click', () => $('adminDialog').close());
+$('adminDialog').addEventListener('close', () => {
+  stopCashierCamera();
+  // Panel admin hanya ada di alamat rahasia; menutupnya berarti kembali ke toko
+  if (IS_ADMIN_PAGE) location.href = '/';
+});
 $('adminLogout').addEventListener('click', async () => {
   try { await adminCall('/logout', { method: 'POST' }); } catch { /* sesi sudah berakhir */ }
   adminUnlocked = false; ORDERS = []; renderAdmin();
@@ -754,6 +1000,8 @@ document.querySelectorAll('.admin-tab').forEach(btn => btn.addEventListener('cli
   adminTab = btn.dataset.adminTab;
   document.querySelectorAll('.admin-tab').forEach(x => x.classList.toggle('active', x === btn));
   renderAdmin();
+  // Kasir memakai stok terbaru (bisa saja ada pesanan online yang baru masuk)
+  if (adminTab === 'cashier') refreshShop().then(() => { if (adminTab === 'cashier') updateCashier(); }).catch(() => {});
 }));
 
 function setAdminTab(tab) {
@@ -769,7 +1017,20 @@ $('adminContent').addEventListener('click', async e => {
     if (t.dataset.export === 'csv') exportCsv();
     if (t.dataset.export === 'pdf') exportPdf();
     if (t.dataset.goto) setAdminTab(t.dataset.goto);
-    if (t.dataset.order) await changeOrderStatus(t.dataset.id, t.dataset.order);
+    if (t.dataset.order) {
+      const order = ORDERS.find(o => o.id === t.dataset.id);
+      const ask = t.dataset.order === 'cancelled' ? `Batalkan ${t.dataset.id}? Stok barangnya dikembalikan${order && isStoreSale(order) && order.status === 'paid' ? ' dan penjualan ini tidak lagi dihitung sebagai pendapatan' : ''}.` : null;
+      if (!ask || confirm(ask)) await changeOrderStatus(t.dataset.id, t.dataset.order);
+    }
+    if (t.dataset.receipt) printReceipt(ORDERS.find(o => o.id === t.dataset.receipt));
+    if (t.dataset.saleAdd) { addSaleLine(t.dataset.saleAdd); $('cashierInput').value = ''; showCashierResults(''); $('cashierInput').focus(); }
+    if (t.dataset.saleInc) addSaleLine(t.dataset.saleInc, 1);
+    if (t.dataset.saleDec) addSaleLine(t.dataset.saleDec, -1);
+    if (t.dataset.saleDel) { sale.delete(t.dataset.saleDel); updateCashier(); }
+    if (t.id === 'cashierSave') await saveSale();
+    if (t.id === 'cashierClear' && sale.size && confirm('Kosongkan keranjang kasir?')) { sale.clear(); cashierMessage(''); updateCashier(); }
+    if (t.id === 'cashierCamera') await startCashierCamera();
+    if (t.id === 'cashierCameraStop') stopCashierCamera();
     if (t.dataset.refreshOrders !== undefined) { ORDERS = (await adminCall('/orders')).orders; renderAdmin(); }
     if (t.dataset.delPhoto) {
       if (confirm('Hapus foto toko ini?')) {
@@ -813,11 +1074,18 @@ $('adminContent').addEventListener('click', async e => {
 
 $('adminContent').addEventListener('input', e => {
   if (e.target.id === 'adminProductSearch') { adminQuery = e.target.value; updateAdminProductTable(); }
+  if (e.target.id === 'cashierInput') { cashierMessage(''); showCashierResults(e.target.value); }
+  if (e.target.id === 'cashierCash') { saleForm.cash = e.target.value; updateCashier(); }
+  if (e.target.id === 'cashierName') saleForm.name = e.target.value;
+  if (e.target.id === 'cashierNote') saleForm.note = e.target.value;
 });
 $('adminContent').addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'adminProductSort') { adminSort = t.value; updateAdminProductTable(); }
   if (t.id === 'adminProductCat') { adminCat = t.value; updateAdminProductTable(); }
+  if (t.id === 'orderChannel') { orderChannel = t.value; renderAdmin(); }
+  if (t.id === 'receiptWidth') { try { localStorage.setItem(RECEIPT_KEY, t.value); } catch { /* mode privat */ } }
+  if (t.name === 'salePayment') { saleForm.payment = t.value; updateCashier(); }
   if (t.id === 'profilePhotoInput' && t.files?.[0]) {
     const msg = $('profilePhotoMsg'); msg.textContent = 'Mengunggah foto…';
     try {
@@ -834,7 +1102,9 @@ $('adminContent').addEventListener('submit', async e => {
   e.preventDefault();
   const data = new FormData(f);
   try {
-    if (f.id === 'ownerAuthForm') {
+    if (f.id === 'cashierScanForm') {
+      cashierLookup($('cashierInput').value);
+    } else if (f.id === 'ownerAuthForm') {
       const err = $('ownerAuthError'); err.textContent = '';
       try {
         await api('/admin/login', { method: 'POST', body: { password: data.get('password') } });
@@ -898,20 +1168,18 @@ document.addEventListener('click', e => {
 });
 
 /* ---------- Mulai ---------- */
-function syncAdminLink() { $('openAdmin').hidden = location.hash !== '#admin'; }
-window.addEventListener('hashchange', syncAdminLink);
-
 async function init() {
   $('year').textContent = new Date().getFullYear();
-  syncAdminLink();
   $('productGrid').innerHTML = '<div class="load-error">Memuat barang…</div>';
   try {
     await loadShop();
   } catch (error) {
     $('productGrid').innerHTML = `<div class="load-error"><b>Barang belum bisa dimuat</b>${escapeHtml(error.message)}<br><button class="button button-dark" id="retryLoad" type="button">Coba lagi</button></div>`;
+    if (IS_ADMIN_PAGE) openAdmin();
     return;
   }
   renderCategories(); renderProducts(); renderCart(); renderProfile();
+  if (IS_ADMIN_PAGE) openAdmin();
 }
 
 // Perbarui stok bila pembeli kembali ke halaman setelah beberapa saat

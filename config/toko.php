@@ -5,6 +5,11 @@ return [
     // Bila dikosongkan, dibuat kata sandi acak dan ditampilkan sekali di terminal.
     'admin_password' => env('ADMIN_PASSWORD', ''),
 
+    // Alamat rahasia Panel admin, misalnya "kelola-3f9a1c7e2b" -> https://tokomu.com/kelola-3f9a1c7e2b
+    // Huruf, angka, - atau _ (8–64 karakter). Bila kosong, Panel admin tidak bisa dibuka.
+    // Buat otomatis dengan: php artisan toko:admin-path
+    'admin_path' => env('ADMIN_PATH', ''),
+
     // Folder foto produk & foto toko. Di hosting, arahkan ke disk yang permanen.
     'uploads_path' => env('TOKO_UPLOADS_PATH') ?: storage_path('app/uploads'),
 

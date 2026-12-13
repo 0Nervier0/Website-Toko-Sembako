@@ -13,6 +13,11 @@ final class Orders
 {
     public const PAYMENTS = ['Tunai saat diterima', 'Transfer', 'QRIS'];
 
+    /** Cara bayar untuk penjualan langsung di toko (kasir). */
+    public const STORE_PAYMENTS = ['Tunai', 'Transfer', 'QRIS'];
+
+    public const STORE_LABEL = 'Beli langsung di toko';
+
     public const MAX_ITEMS = 40;
 
     public const MAX_QTY = 99;
@@ -82,7 +87,17 @@ final class Orders
             $date = $d['date'];
             $time = $d['time'];
         }
-        $rawItems = $body['items'] ?? null;
+        $items = self::parseItems($body['items'] ?? null);
+
+        return compact('name', 'address', 'phone', 'phoneNorm', 'note', 'items') + [
+            'payment' => $body['payment'],
+            'delivery' => ['type' => $type, 'date' => $date, 'time' => $time],
+        ];
+    }
+
+    /** @return list<array{id: string, variantId: ?int, qty: int}> */
+    private static function parseItems(mixed $rawItems): array
+    {
         if (! is_array($rawItems) || ! array_is_list($rawItems) || count($rawItems) < 1 || count($rawItems) > self::MAX_ITEMS) {
             throw new HttpError(400, 'Keranjang kosong atau terlalu banyak barang.');
         }
@@ -111,16 +126,13 @@ final class Orders
             $items[] = ['id' => $id, 'variantId' => $variantId === null ? null : (int) $variantId, 'qty' => (int) $qty];
         }
 
-        return compact('name', 'address', 'phone', 'phoneNorm', 'note', 'items') + [
-            'payment' => $body['payment'],
-            'delivery' => ['type' => $type, 'date' => $date, 'time' => $time],
-        ];
+        return $items;
     }
 
-    private static function newOrderId(): string
+    private static function newOrderId(string $prefix = 'WK'): string
     {
         for ($i = 0; $i < 20; $i++) {
-            $id = 'WK-'.str_pad((string) random_int(0, 99_999_999), 8, '0', STR_PAD_LEFT);
+            $id = $prefix.'-'.str_pad((string) random_int(0, 99_999_999), 8, '0', STR_PAD_LEFT);
             if (! DB::table('orders')->where('id', $id)->exists()) {
                 return $id;
             }
@@ -164,6 +176,9 @@ final class Orders
             'delivery' => $row->delivery_label,
             'payment' => $row->payment,
             'note' => $row->note ?? '',
+            'channel' => ($row->channel ?? 'online') === 'store' ? 'store' : 'online',
+            'cashReceived' => $row->cash_received === null ? null : (int) $row->cash_received,
+            'change' => $row->change_due === null ? null : (int) $row->change_due,
         ], $rows);
     }
 
@@ -217,6 +232,79 @@ final class Orders
         }
     }
 
+    /**
+     * Ambil harga dan stok terbaru untuk tiap baris keranjang. Dipanggil di dalam transaksi yang sudah terkunci.
+     *
+     * @param  list<array{id: string, variantId: ?int, qty: int}>  $items
+     */
+    private static function resolveLines(array $items, bool $strict): array
+    {
+    $lines = [];
+    foreach ($items as ['id' => $pid, 'variantId' => $variantId, 'qty' => $qty]) {
+            $base = DB::table('products')->where('id', $pid)->first(['id', 'name', 'unit', 'price', 'discount_price', 'category', 'stock']);
+            if (! $base) {
+                throw new HttpError(400, 'Ada barang yang sudah tidak tersedia. Muat ulang halaman.');
+            }
+            $hasVariants = DB::table('product_variants')->where('product_id', $pid)->exists();
+            $p = (array) $base;
+            $v = null;
+            if ($hasVariants) {
+                if ($variantId === null) {
+                    throw new HttpError(400, "Pilih varian untuk {$base->name}.");
+                }
+                $v = DB::table('product_variants')->where('id', $variantId)->where('product_id', $pid)->first();
+                if (! $v) {
+                    throw new HttpError(400, "Varian {$base->name} sudah tidak tersedia. Muat ulang halaman.");
+                }
+                // harga, stok, dan satuan memakai data varian
+                $p = array_merge($p, ['unit' => $v->label, 'price' => $v->price, 'discount_price' => $v->discount_price, 'stock' => $v->stock]);
+            } elseif ($variantId !== null) {
+                throw new HttpError(400, 'Varian tidak valid. Muat ulang halaman.');
+            }
+            $p['price'] = (int) $p['price'];
+            $p['stock'] = (int) $p['stock'];
+            $p['discount_price'] = $p['discount_price'] === null ? null : (int) $p['discount_price'];
+            $shown = $v ? "{$base->name} ({$v->label})" : $base->name;
+            // Di kasir toko tidak ada pre-order: barang harus benar-benar ada di stok
+            $preorder = ! $strict && self::isVegetable($p['category']) && $p['stock'] <= 0;
+            if (! $preorder) {
+                if ($p['stock'] <= 0) {
+                    throw new HttpError(409, $strict ? "Stok $shown di sistem 0. Perbarui stok di tab Barang dulu bila barangnya ada." : "$shown sedang habis.");
+                }
+                if ($qty > $p['stock']) {
+                    throw new HttpError(409, $strict ? "Stok $shown di sistem tinggal {$p['stock']}. Kurangi jumlahnya atau perbarui stok dulu." : "Stok $shown tinggal {$p['stock']}. Kurangi jumlahnya.");
+                }
+            }
+            $lines[] = ['p' => $p, 'v' => $v, 'shown' => $shown, 'qty' => $qty, 'preorder' => $preorder, 'reserved' => $p['stock'] > 0 ? $qty : 0];
+        }
+
+        return $lines;
+    }
+
+    /** Kurangi stok secara bersyarat dan simpan baris pesanan. */
+    private static function writeLines(string $id, array $lines, string $nowIso): void
+    {
+        foreach ($lines as $l) {
+            DB::table('order_items')->insert([
+                'order_id' => $id, 'product_id' => $l['p']['id'], 'variant_id' => $l['v'] ? (int) $l['v']->id : null,
+                'name' => $l['p']['name'], 'unit' => $l['p']['unit'], 'price' => Variants::effective($l['p']),
+                'list_price' => $l['p']['price'], 'qty' => $l['qty'], 'stock_reserved' => $l['reserved'],
+            ]);
+            if ($l['reserved'] > 0) {
+                // Pengurangan bersyarat: gagal bila stok sudah berubah (tidak pernah minus)
+                $changed = $l['v']
+                    ? DB::update('UPDATE product_variants SET stock = stock - ? WHERE id = ? AND stock >= ?', [$l['reserved'], $l['v']->id, $l['reserved']])
+                    : DB::update('UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ? AND stock >= ?', [$l['reserved'], $nowIso, $l['p']['id'], $l['reserved']]);
+                if ($changed !== 1) {
+                    throw new HttpError(409, "Stok {$l['shown']} baru saja berubah. Coba lagi.");
+                }
+                if ($l['v']) {
+                    Variants::syncProduct($l['p']['id'], $nowIso);
+                }
+            }
+        }
+    }
+
     public static function createOrder(mixed $body, CarbonInterface $nowDate): array
     {
         $input = self::validateInput($body);
@@ -226,43 +314,7 @@ final class Orders
         $id = DB::transaction(function () use ($input, $now, $nowDate, $nowIso) {
             self::lockForWrite(array_column($input['items'], 'id'));
             $shop = Settings::get();
-            $lines = [];
-            foreach ($input['items'] as ['id' => $pid, 'variantId' => $variantId, 'qty' => $qty]) {
-                $base = DB::table('products')->where('id', $pid)->first(['id', 'name', 'unit', 'price', 'discount_price', 'category', 'stock']);
-                if (! $base) {
-                    throw new HttpError(400, 'Ada barang yang sudah tidak tersedia. Muat ulang halaman.');
-                }
-                $hasVariants = DB::table('product_variants')->where('product_id', $pid)->exists();
-                $p = (array) $base;
-                $v = null;
-                if ($hasVariants) {
-                    if ($variantId === null) {
-                        throw new HttpError(400, "Pilih varian untuk {$base->name}.");
-                    }
-                    $v = DB::table('product_variants')->where('id', $variantId)->where('product_id', $pid)->first();
-                    if (! $v) {
-                        throw new HttpError(400, "Varian {$base->name} sudah tidak tersedia. Muat ulang halaman.");
-                    }
-                    // harga, stok, dan satuan memakai data varian
-                    $p = array_merge($p, ['unit' => $v->label, 'price' => $v->price, 'discount_price' => $v->discount_price, 'stock' => $v->stock]);
-                } elseif ($variantId !== null) {
-                    throw new HttpError(400, 'Varian tidak valid. Muat ulang halaman.');
-                }
-                $p['price'] = (int) $p['price'];
-                $p['stock'] = (int) $p['stock'];
-                $p['discount_price'] = $p['discount_price'] === null ? null : (int) $p['discount_price'];
-                $shown = $v ? "{$base->name} ({$v->label})" : $base->name;
-                $preorder = self::isVegetable($p['category']) && $p['stock'] <= 0;
-                if (! $preorder) {
-                    if ($p['stock'] <= 0) {
-                        throw new HttpError(409, "$shown sedang habis.");
-                    }
-                    if ($qty > $p['stock']) {
-                        throw new HttpError(409, "Stok $shown tinggal {$p['stock']}. Kurangi jumlahnya.");
-                    }
-                }
-                $lines[] = ['p' => $p, 'v' => $v, 'shown' => $shown, 'qty' => $qty, 'preorder' => $preorder, 'reserved' => $p['stock'] > 0 ? $qty : 0];
-            }
+            $lines = self::resolveLines($input['items'], false);
             $hasPreorder = (bool) array_filter($lines, fn ($l) => $l['preorder']);
 
             if ($input['delivery']['type'] === 'instant') {
@@ -300,25 +352,7 @@ final class Orders
                 'delivery_date' => $input['delivery']['date'], 'delivery_time' => $input['delivery']['time'], 'delivery_label' => $label,
                 'payment' => $input['payment'], 'note' => $input['note'], 'subtotal' => $subtotal, 'shipping' => $shipping, 'total' => $subtotal + $shipping,
             ]);
-            foreach ($lines as $l) {
-                DB::table('order_items')->insert([
-                    'order_id' => $id, 'product_id' => $l['p']['id'], 'variant_id' => $l['v'] ? (int) $l['v']->id : null,
-                    'name' => $l['p']['name'], 'unit' => $l['p']['unit'], 'price' => Variants::effective($l['p']),
-                    'list_price' => $l['p']['price'], 'qty' => $l['qty'], 'stock_reserved' => $l['reserved'],
-                ]);
-                if ($l['reserved'] > 0) {
-                    // Pengurangan bersyarat: gagal bila stok sudah berubah (tidak pernah minus)
-                    $changed = $l['v']
-                        ? DB::update('UPDATE product_variants SET stock = stock - ? WHERE id = ? AND stock >= ?', [$l['reserved'], $l['v']->id, $l['reserved']])
-                        : DB::update('UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ? AND stock >= ?', [$l['reserved'], $nowIso, $l['p']['id'], $l['reserved']]);
-                    if ($changed !== 1) {
-                        throw new HttpError(409, "Stok {$l['shown']} baru saja berubah. Coba lagi.");
-                    }
-                    if ($l['v']) {
-                        Variants::syncProduct($l['p']['id'], $nowIso);
-                    }
-                }
-            }
+            self::writeLines($id, $lines, $nowIso);
 
             return $id;
         }, 3);
@@ -329,12 +363,69 @@ final class Orders
         return ['order' => $order, 'whatsapp' => ['number' => $shop['whatsappNumber'], 'text' => self::whatsappMessage($shop, $order)]];
     }
 
+    /**
+     * Penjualan langsung di toko (kasir). Langsung lunas, stok berkurang saat itu juga.
+     */
+    public static function createSale(mixed $body, CarbonInterface $nowDate): array
+    {
+        if (! is_array($body)) {
+            throw new HttpError(400, 'Data penjualan tidak valid.');
+        }
+        $items = self::parseItems($body['items'] ?? null);
+        if (! in_array($body['payment'] ?? null, self::STORE_PAYMENTS, true)) {
+            throw new HttpError(400, 'Metode pembayaran tidak dikenal.');
+        }
+        $payment = $body['payment'];
+        $rawName = $body['customerName'] ?? null;
+        $name = $rawName === null || Js::trim(Js::str($rawName)) === '' ? 'Pembeli di toko' : self::str($rawName, 2, 80, 'Nama pembeli');
+        $note = ($body['note'] ?? null) === null || $body['note'] === '' ? '' : self::str($body['note'], 0, 300, 'Catatan');
+        $rawCash = $body['cashReceived'] ?? null;
+        $cash = null;
+        if ($payment === 'Tunai' && $rawCash !== null && $rawCash !== '') {
+            $n = Js::num($rawCash);
+            if (! Js::isInt($n) || $n < 0 || $n > 1_000_000_000) {
+                throw new HttpError(400, 'Uang diterima tidak valid.');
+            }
+            $cash = (int) $n;
+        }
+        $nowIso = Time::iso($nowDate);
+
+        $id = DB::transaction(function () use ($items, $payment, $name, $note, $cash, $nowIso) {
+            self::lockForWrite(array_column($items, 'id'));
+            $lines = self::resolveLines($items, true);
+            $total = array_sum(array_map(fn ($l) => Variants::effective($l['p']) * $l['qty'], $lines));
+            $received = null;
+            $change = null;
+            if ($payment === 'Tunai') {
+                $received = $cash ?? $total;
+                if ($received < $total) {
+                    throw new HttpError(400, 'Uang diterima kurang dari total '.self::formatPrice($total).'.');
+                }
+                $change = $received - $total;
+            }
+            $id = self::newOrderId('KS');
+            DB::table('orders')->insert([
+                'id' => $id, 'created_at' => $nowIso, 'confirmed_at' => $nowIso, 'status' => 'paid', 'channel' => 'store',
+                'customer_name' => $name, 'customer_phone' => '', 'customer_phone_norm' => '', 'customer_address' => '',
+                'delivery_type' => 'store', 'delivery_date' => null, 'delivery_time' => null, 'delivery_label' => self::STORE_LABEL,
+                'payment' => $payment, 'note' => $note, 'subtotal' => $total, 'shipping' => 0, 'total' => $total,
+                'cash_received' => $received, 'change_due' => $change,
+            ]);
+            self::writeLines($id, $lines, $nowIso);
+
+            return $id;
+        }, 3);
+
+        return self::find($id);
+    }
+
     public static function publicStatus(mixed $orderId, mixed $phone): array
     {
         $id = strtoupper(Js::trim(Js::str($orderId)));
         $norm = self::normalizePhone($phone);
         $row = $id === '' ? null : DB::table('orders')->where('id', $id)->first();
-        if (! $row || ! hash_equals($row->customer_phone_norm, $norm)) {
+        // Hanya pesanan online yang bisa dicek pembeli; nomor kosong tidak pernah cocok
+        if (! $row || ($row->channel ?? 'online') !== 'online' || $norm === '' || $row->customer_phone_norm === '' || ! hash_equals($row->customer_phone_norm, $norm)) {
             throw new HttpError(404, 'Pesanan tidak ditemukan. Periksa kembali ID pesanan dan nomor HP yang digunakan.');
         }
         $o = self::ordersToJson([$row])[0];
@@ -367,7 +458,10 @@ final class Orders
             if (! $row) {
                 throw new HttpError(404, 'Pesanan tidak ditemukan.');
             }
-            if ($row->status !== 'pending') {
+            $isStore = ($row->channel ?? 'online') === 'store';
+            // Penjualan toko sudah lunas sejak awal; satu-satunya perubahan yang boleh adalah membatalkannya
+            $allowed = $isStore ? ($row->status === 'paid' && $status === 'cancelled') : $row->status === 'pending';
+            if (! $allowed) {
                 throw new HttpError(409, 'Status pesanan ini sudah final dan tidak dapat diubah.');
             }
             if ($status === 'cancelled') {

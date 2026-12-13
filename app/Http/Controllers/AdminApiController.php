@@ -76,6 +76,11 @@ class AdminApiController extends Controller
         return response()->json(['order' => Orders::changeStatus($id, $this->body($request)['status'] ?? null, Time::now())]);
     }
 
+    public function createSale(Request $request): JsonResponse
+    {
+        return response()->json(['order' => Orders::createSale($this->body($request), Time::now())], 201);
+    }
+
     public function createProduct(Request $request): JsonResponse
     {
         return response()->json(['product' => Catalog::createProduct($this->body($request), Time::now())], 201);

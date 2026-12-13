@@ -20,6 +20,7 @@ Route::prefix('admin')->group(function () {
         Route::post('/logout', [Admin::class, 'logout']);
         Route::get('/orders', [Admin::class, 'orders']);
         Route::patch('/orders/{id}', [Admin::class, 'updateOrder'])->middleware('json.body:20');
+        Route::post('/sales', [Admin::class, 'createSale'])->middleware('json.body:20');
 
         Route::post('/products', [Admin::class, 'createProduct'])->middleware('json.body:3072');
         Route::put('/products/{id}', [Admin::class, 'updateProduct'])->middleware('json.body:3072');
