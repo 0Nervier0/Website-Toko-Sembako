@@ -27,7 +27,7 @@ final class Catalog
         ];
     }
 
-    public static function productJson(object $r, array $variants = []): array
+    public static function productJson(object $r, array $variants = [], array $packs = []): array
     {
         return [
             'id' => $r->id,
@@ -44,12 +44,13 @@ final class Catalog
             'discountPrice' => $r->discount_price === null ? null : (int) $r->discount_price,
             'variants' => array_map([self::class, 'variantJson'], $variants),
             'barcode' => $r->barcode ?? '',
+            'packs' => array_map([Packs::class, 'json'], $packs),
         ];
     }
 
     public static function getProduct(string $id): array
     {
-        return self::productJson(DB::table('products')->where('id', $id)->first(), Variants::of($id));
+        return self::productJson(DB::table('products')->where('id', $id)->first(), Variants::of($id), Packs::of($id));
     }
 
     /** @return list<string> */
@@ -65,8 +66,10 @@ final class Catalog
             $byProduct[$v->product_id][] = $v;
         }
 
+        $packs = Packs::byProduct();
+
         return DB::table('products')->orderBy('position')->orderBy('created_at')->orderBy('id')->get()
-            ->map(fn ($r) => self::productJson($r, $byProduct[$r->id] ?? []))->all();
+            ->map(fn ($r) => self::productJson($r, $byProduct[$r->id] ?? [], $packs[$r->id] ?? []))->all();
     }
 
     public static function shopPayload(): array
@@ -107,7 +110,7 @@ final class Catalog
 
     // ---------- Barcode ----------
     /** Barcode opsional: kosong = tanpa barcode. Disimpan dalam huruf besar supaya pencarian tidak peka huruf. */
-    private static function parseBarcode(mixed $v, string $label = 'Barcode'): ?string
+    public static function parseBarcode(mixed $v, string $label = 'Barcode'): ?string
     {
         if ($v === null || $v === '') {
             return null;
@@ -124,11 +127,11 @@ final class Catalog
     }
 
     /**
-     * Satu barcode hanya boleh dipakai satu barang atau satu varian di seluruh toko.
+     * Satu barcode hanya boleh dipakai satu barang, satu varian, atau satu kemasan di seluruh toko.
      *
      * @param  array<string, string>  $codes  barcode => nama yang ditampilkan di pesan error
      */
-    private static function assertBarcodesFree(array $codes, ?string $productId): void
+    public static function assertBarcodesFree(array $codes, ?string $productId): void
     {
         if (! $codes) {
             return;
@@ -144,10 +147,16 @@ final class Catalog
         if ($v) {
             throw new HttpError(409, "Barcode {$v->barcode} sudah dipakai untuk {$v->name} ({$v->label}).");
         }
+        $k = DB::table('product_packs')->join('products', 'products.id', '=', 'product_packs.product_id')
+            ->whereIn('product_packs.barcode', $keys)->when($productId, fn ($q) => $q->where('product_packs.product_id', '!=', $productId))
+            ->first(['product_packs.barcode', 'product_packs.label', 'products.name']);
+        if ($k) {
+            throw new HttpError(409, "Barcode {$k->barcode} sudah dipakai untuk {$k->name} ({$k->label}).");
+        }
     }
 
     /** Kumpulkan barcode dari barang dan variannya, sekaligus tolak barcode ganda di dalam satu barang. */
-    private static function collectBarcodes(?string $productBarcode, ?array $variants, string $name): array
+    private static function collectBarcodes(?string $productBarcode, ?array $variants, string $name, ?array $packs = null): array
     {
         $codes = [];
         $add = function (?string $code, string $shown) use (&$codes) {
@@ -163,12 +172,15 @@ final class Catalog
         foreach ($variants ?? [] as $v) {
             $add($v['barcode'], "$name ({$v['label']})");
         }
+        foreach ($packs ?? [] as $k) {
+            $add($k['barcode'], "$name ({$k['label']})");
+        }
 
         return $codes;
     }
 
     /** Pengaman terakhir bila dua admin menyimpan barcode yang sama bersamaan. */
-    private static function guardUnique(callable $fn): void
+    public static function guardUnique(callable $fn): void
     {
         try {
             $fn();
@@ -208,7 +220,7 @@ final class Catalog
             if (! Js::isInt($price) || $price < 0 || $price > 100_000_000) {
                 throw new HttpError(400, "Harga varian \"$label\" harus bilangan bulat rupiah.");
             }
-            if (! Js::isInt($stock) || $stock < 0 || $stock > 100_000) {
+            if (! Js::isInt($stock) || $stock < 0 || $stock > StockIn::MAX_STOCK) {
                 throw new HttpError(400, "Stok varian \"$label\" harus bilangan bulat 0 atau lebih.");
             }
             $discount = null;
@@ -257,6 +269,78 @@ final class Catalog
         }
     }
 
+    /** Satuan kemasan opsional: null = jangan ubah, [] = hapus semua, daftar = ganti sesuai daftar */
+    private static function parsePacks(array $body, string $baseUnit): ?array
+    {
+        if (! self::has($body, 'packs')) {
+            return null;
+        }
+        $raw = $body['packs'];
+        if ($raw === null) {
+            return [];
+        }
+        if (! is_array($raw) || ! array_is_list($raw)) {
+            throw new HttpError(400, 'Daftar satuan kemasan tidak valid.');
+        }
+        if (count($raw) > Packs::MAX) {
+            throw new HttpError(400, 'Maksimal '.Packs::MAX.' satuan kemasan per barang.');
+        }
+        $seen = [mb_strtolower($baseUnit, 'UTF-8') => true];
+        $out = [];
+        foreach ($raw as $i => $k) {
+            if (! is_array($k) || array_is_list($k) && $k !== []) {
+                throw new HttpError(400, 'Satuan kemasan tidak valid.');
+            }
+            $label = self::text($k['label'] ?? null, 1, 40, 'Nama kemasan ke-'.($i + 1));
+            $key = mb_strtolower($label, 'UTF-8');
+            if (isset($seen[$key])) {
+                throw new HttpError(400, "Nama kemasan \"$label\" sama dengan satuan lain barang ini.");
+            }
+            $seen[$key] = true;
+            $qty = Js::num($k['qty'] ?? NAN);
+            if (! Js::isInt($qty) || $qty < 2 || $qty > Packs::MAX_QTY) {
+                throw new HttpError(400, "Isi kemasan \"$label\" harus bilangan bulat 2–".number_format(Packs::MAX_QTY, 0, ',', '.')." $baseUnit.");
+            }
+            $price = null;
+            if (self::present($k, 'price')) {
+                $pr = Js::num($k['price']);
+                if (! Js::isInt($pr) || $pr < 0 || $pr > 100_000_000) {
+                    throw new HttpError(400, "Harga kemasan \"$label\" harus bilangan bulat rupiah.");
+                }
+                $price = (int) $pr;
+            }
+            $idNum = Js::num($k['id'] ?? null);
+            $out[] = [
+                'id' => Js::isInt($idNum) && $idNum > 0 ? (int) $idNum : null,
+                'label' => $label, 'qty' => (int) $qty, 'price' => $price,
+                'barcode' => self::parseBarcode($k['barcode'] ?? null, "Barcode kemasan \"$label\""),
+            ];
+        }
+
+        return $out;
+    }
+
+    private static function writePacks(string $productId, array $packs): void
+    {
+        $existing = array_map(fn ($k) => (int) $k->id, Packs::of($productId));
+        DB::table('product_packs')->where('product_id', $productId)->update(['barcode' => null]);
+        $keep = [];
+        foreach ($packs as $i => $k) {
+            $row = ['label' => $k['label'], 'qty' => $k['qty'], 'price' => $k['price'], 'barcode' => $k['barcode'], 'position' => $i];
+            if ($k['id'] && in_array($k['id'], $existing, true) && ! in_array($k['id'], $keep, true)) {
+                DB::table('product_packs')->where('id', $k['id'])->where('product_id', $productId)->update($row);
+                $keep[] = $k['id'];
+            } else {
+                $keep[] = (int) DB::table('product_packs')->insertGetId($row + ['product_id' => $productId]);
+            }
+        }
+        foreach ($existing as $id) {
+            if (! in_array($id, $keep, true)) {
+                DB::table('product_packs')->where('id', $id)->delete();
+            }
+        }
+    }
+
     private static function parseProduct(mixed $body, array $categories): array
     {
         if (! is_array($body)) {
@@ -267,7 +351,7 @@ final class Catalog
         if (! Js::isInt($price) || $price < 0 || $price > 100_000_000) {
             throw new HttpError(400, 'Harga harus bilangan bulat rupiah (0 – 100.000.000).');
         }
-        if (! Js::isInt($stock) || $stock < 0 || $stock > 100_000) {
+        if (! Js::isInt($stock) || $stock < 0 || $stock > StockIn::MAX_STOCK) {
             throw new HttpError(400, 'Stok harus bilangan bulat 0 atau lebih.');
         }
         $category = self::text($body['category'] ?? null, 1, 60, 'Kategori');
@@ -319,20 +403,27 @@ final class Catalog
         }
         [$variants, $body] = self::withVariantFields($raw);
         $f = self::parseProduct($body, self::listCategories());
-        self::assertBarcodesFree(self::collectBarcodes($f['barcode'], $variants, $f['name']), null);
+        $packs = self::parsePacks($body, $f['unit']);
+        if ($variants && $packs) {
+            throw new HttpError(400, 'Satuan kemasan (renceng, dus) hanya untuk barang tanpa varian.');
+        }
+        self::assertBarcodesFree(self::collectBarcodes($f['barcode'], $variants, $f['name'], $packs), null);
         $id = 'item-'.bin2hex(random_bytes(5));
         $image = '';
         if (! empty($body['image'])) {
             $image = Images::save($body['image']);
         }
         $ts = Time::iso($now);
-        self::guardUnique(fn () => DB::transaction(function () use ($id, $f, $image, $ts, $variants) {
+        self::guardUnique(fn () => DB::transaction(function () use ($id, $f, $image, $ts, $variants, $packs) {
             $pos = (int) DB::table('products')->max('position');
             $pos = DB::table('products')->exists() ? $pos + 1 : 0;
             DB::table('products')->insert($f + ['id' => $id, 'image' => $image, 'position' => $pos, 'created_at' => $ts, 'updated_at' => $ts]);
             if ($variants) {
                 self::writeVariants($id, $variants);
                 Variants::syncProduct($id, $ts);
+            }
+            if ($packs) {
+                self::writePacks($id, $packs);
             }
         }));
 
@@ -357,7 +448,14 @@ final class Catalog
         }
         [$variants, $body] = self::withVariantFields($raw);
         $f = self::parseProduct($body, self::listCategories());
-        self::assertBarcodesFree(self::collectBarcodes($f['barcode'], $variants, $f['name']), $id);
+        $packs = self::parsePacks($body, $f['unit']);
+        // Tanpa kiriman kemasan, kemasan lama tetap dipakai
+        $packsAfter = $packs ?? array_map(fn ($k) => ['label' => $k->label, 'barcode' => $k->barcode], Packs::of($id));
+        $variantsAfter = $variants ?? Variants::of($id);
+        if ($variantsAfter && $packsAfter) {
+            throw new HttpError(400, 'Satuan kemasan (renceng, dus) hanya untuk barang tanpa varian. Hapus kemasannya dulu bila ingin memakai varian.');
+        }
+        self::assertBarcodesFree(self::collectBarcodes($f['barcode'], $variants, $f['name'], $packsAfter), $id);
         // image: data URL = ganti foto, "" / null = hapus foto, tidak dikirim = pertahankan
         $image = $cur->image;
         if (self::has($body, 'image') && ($body['image'] === '' || $body['image'] === null)) {
@@ -366,8 +464,11 @@ final class Catalog
             $image = Images::save($body['image']);
         }
         $ts = Time::iso($now);
-        self::guardUnique(fn () => DB::transaction(function () use ($id, $f, $image, $ts, $variants) {
+        self::guardUnique(fn () => DB::transaction(function () use ($id, $f, $image, $ts, $variants, $packs) {
             DB::table('products')->where('id', $id)->update($f + ['image' => $image, 'updated_at' => $ts]);
+            if ($packs !== null) {
+                self::writePacks($id, $packs);
+            }
             if ($variants !== null) {
                 self::writeVariants($id, $variants);
                 if ($variants) {
@@ -382,6 +483,66 @@ final class Catalog
         return self::getProduct($id);
     }
 
+    /**
+     * Daftarkan barcode yang belum dikenal (biasanya dari tab Stok masuk) ke barang yang sudah ada:
+     * sebagai barcode satuan dasar / varian, atau sebagai kemasan baru (renceng, dus).
+     */
+    public static function registerBarcode(mixed $body, CarbonInterface $now): array
+    {
+        $body = is_array($body) ? $body : [];
+        $code = self::parseBarcode($body['barcode'] ?? null);
+        if ($code === null) {
+            throw new HttpError(400, 'Barcode wajib diisi.');
+        }
+        $pid = is_string($body['productId'] ?? null) ? $body['productId'] : '';
+        $p = $pid === '' ? null : DB::table('products')->where('id', $pid)->first();
+        if (! $p) {
+            throw new HttpError(404, 'Barang tidak ditemukan.');
+        }
+        self::assertBarcodesFree([$code => $p->name], null);
+        $variants = Variants::of($pid);
+        $as = $body['as'] ?? 'base';
+        $ts = Time::iso($now);
+        if ($as === 'pack') {
+            if ($variants) {
+                throw new HttpError(400, 'Satuan kemasan (renceng, dus) hanya untuk barang tanpa varian.');
+            }
+            $current = Packs::of($pid);
+            if (count($current) >= Packs::MAX) {
+                throw new HttpError(409, 'Barang ini sudah punya '.Packs::MAX.' satuan kemasan. Ubah kemasannya di tab Barang.');
+            }
+            $pack = is_array($body['pack'] ?? null) ? $body['pack'] : [];
+            $list = array_map(fn ($k) => ['id' => (int) $k->id, 'label' => $k->label, 'qty' => (int) $k->qty, 'price' => $k->price, 'barcode' => $k->barcode], $current);
+            $list[] = ['label' => $pack['label'] ?? null, 'qty' => $pack['qty'] ?? null, 'price' => $pack['price'] ?? null, 'barcode' => $code];
+            $packs = self::parsePacks(['packs' => $list], $p->unit);
+            self::guardUnique(fn () => DB::transaction(function () use ($pid, $packs, $ts) {
+                self::writePacks($pid, $packs);
+                DB::table('products')->where('id', $pid)->update(['updated_at' => $ts]);
+            }));
+        } elseif ($as === 'base') {
+            if ($variants) {
+                $vid = Js::num($body['variantId'] ?? NAN);
+                $v = Js::isInt($vid) ? DB::table('product_variants')->where('id', (int) $vid)->where('product_id', $pid)->first() : null;
+                if (! $v) {
+                    throw new HttpError(400, "Pilih varian {$p->name} untuk barcode ini.");
+                }
+                if ($v->barcode) {
+                    throw new HttpError(409, "{$p->name} ({$v->label}) sudah punya barcode {$v->barcode}. Ubah lewat tab Barang bila memang ingin diganti.");
+                }
+                self::guardUnique(fn () => DB::table('product_variants')->where('id', $v->id)->update(['barcode' => $code]));
+            } else {
+                if ($p->barcode) {
+                    throw new HttpError(409, "{$p->name} sudah punya barcode {$p->barcode}. Ubah lewat tab Barang bila memang ingin diganti.");
+                }
+                self::guardUnique(fn () => DB::table('products')->where('id', $pid)->update(['barcode' => $code, 'updated_at' => $ts]));
+            }
+        } else {
+            throw new HttpError(400, 'Jenis barcode tidak valid.');
+        }
+
+        return self::getProduct($pid);
+    }
+
     public static function deleteProduct(string $id): void
     {
         $cur = DB::table('products')->where('id', $id)->first();
@@ -390,6 +551,7 @@ final class Catalog
         }
         DB::transaction(function () use ($id) {
             DB::table('product_variants')->where('product_id', $id)->delete();
+            DB::table('product_packs')->where('product_id', $id)->delete();
             DB::table('products')->where('id', $id)->delete();
         });
         Images::remove($cur->image);

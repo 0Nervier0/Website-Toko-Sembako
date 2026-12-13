@@ -18,7 +18,8 @@ const IS_ADMIN_PAGE = Boolean(document.querySelector('meta[name="toko-admin"]'))
 let lastShopLoad = 0;
 
 const formatPrice = amount => new Intl.NumberFormat(SHOP.currency, { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(amount).replace('Rp', 'Rp ');
-const isPreorder = item => Boolean(item?.category?.toLocaleLowerCase('id').includes('sayur') && item.stock <= 0);
+// Kemasan (renceng, dus) tidak pernah pre-order: harus ada stoknya
+const isPreorder = item => Boolean(!item?.noPreorder && item?.category?.toLocaleLowerCase('id').includes('sayur') && item.stock <= 0);
 const totalCount = () => [...cart.values()].reduce((s, n) => s + n, 0);
 // Harga yang dibayar: harga diskon bila ada. (Server tetap menghitung ulang saat pesanan dibuat.)
 const onSale = p => Boolean(p) && p.discountPrice != null && p.discountPrice < p.price;
@@ -26,20 +27,56 @@ const unitPrice = p => (onSale(p) ? p.discountPrice : p.price);
 const discountPercent = p => Math.max(1, Math.round((1 - p.discountPrice / p.price) * 100));
 const findProduct = id => PRODUCTS.find(p => p.id === id);
 const hasVariants = p => Boolean(p?.variants?.length);
-// Kunci keranjang: "idBarang" atau "idBarang#idVarian"
-const keyOf = (id, variantId) => (variantId ? `${id}#${variantId}` : id);
-const splitKey = key => { const [id, v] = String(key).split('#'); return { id, variantId: v ? Number(v) : null }; };
-// Satu baris keranjang: barang + varian terpilih (bila ada) dengan harga/stok/satuan yang berlaku
+// Satuan kemasan (renceng, dus) yang dijual utuh: hanya yang sudah punya harga, dan hanya untuk barang tanpa varian
+const sellPacks = p => (p && !hasVariants(p) ? (p.packs || []).filter(k => k.price != null) : []);
+// Barang yang perlu dipilih dulu (varian atau satuan) sebelum masuk keranjang
+const choosable = p => hasVariants(p) || sellPacks(p).length > 0;
+// Kunci keranjang: "idBarang", "idBarang#idVarian", atau "idBarang@idKemasan"
+const keyOf = (id, variantId, packId) => `${id}${variantId ? `#${variantId}` : ''}${packId ? `@${packId}` : ''}`;
+const splitKey = key => {
+  const [rest, k] = String(key).split('@');
+  const [id, v] = rest.split('#');
+  return { id, variantId: v ? Number(v) : null, packId: k ? Number(k) : null };
+};
+// Satu baris keranjang: barang + varian/kemasan terpilih dengan harga/stok/satuan yang berlaku.
+// per = isi kemasan dalam satuan terkecil; units = stok dalam satuan terkecil; pool = stok yang dipakai bersama
 function lineOf(key) {
-  const { id, variantId } = splitKey(key);
+  const { id, variantId, packId } = splitKey(key);
   const p = findProduct(id);
   if (!p) return null;
   if (variantId) {
     const v = p.variants.find(x => x.id === variantId);
-    return v ? { key, p, v, name: p.name, unit: v.label, price: v.price, discountPrice: v.discountPrice, stock: v.stock, category: p.category } : null;
+    return v ? { key, p, v, pack: null, name: p.name, unit: v.label, price: v.price, discountPrice: v.discountPrice, stock: v.stock, units: v.stock, per: 1, pool: `v${v.id}`, category: p.category } : null;
   }
-  return hasVariants(p) ? null : { key, p, v: null, name: p.name, unit: p.unit, price: p.price, discountPrice: p.discountPrice, stock: p.stock, category: p.category };
+  if (hasVariants(p)) return null;
+  if (packId) {
+    const k = (p.packs || []).find(x => x.id === packId);
+    if (!k) return null;
+    return { key, p, v: null, pack: k, name: p.name, unit: k.label, price: k.price ?? 0, discountPrice: null, stock: Math.floor(Math.max(0, p.stock) / k.qty), units: p.stock, per: k.qty, pool: `p${p.id}`, category: p.category, noPreorder: true, priced: k.price != null };
+  }
+  return { key, p, v: null, pack: null, name: p.name, unit: p.unit, price: p.price, discountPrice: p.discountPrice, stock: p.stock, units: p.stock, per: 1, pool: `p${p.id}`, category: p.category };
 }
+// Jumlah maksimal baris ini di sebuah keranjang (cart / kasir): satuan dan kemasan memakai stok yang sama.
+// strict = kasir toko: tidak ada pre-order, barang harus benar-benar ada di stok
+function lineRoom(l, map, strict = false) {
+  if (!l) return 0;
+  if (!strict && isPreorder(l)) return 99;
+  let used = 0;
+  for (const [key, n] of map) {
+    if (key === l.key) continue;
+    const o = lineOf(key);
+    if (o && o.pool === l.pool && (strict || !isPreorder(o))) used += n * o.per;
+  }
+  return Math.max(0, Math.floor((l.units - used) / l.per));
+}
+const packText = k => `${k.label} isi ${k.qty}`;
+// "24 bungkus" untuk satuan "per bungkus", "12 × 1 liter" untuk satuan "1 liter"
+function countOf(n, unit) {
+  const u = String(unit || '').replace(/^per\s+/i, '').trim();
+  return !u ? String(n) : /^[\d½¼¾]/.test(u) ? `${n} × ${u}` : `${n} ${u}`;
+}
+// Nama barang di daftar pesanan: kemasan ditulis lengkap, mis. "Mi instan (Renceng)"
+const itemName = i => (i.packId ? `${i.name} (${i.unit})` : i.name);
 const subtotal = () => [...cart.entries()].reduce((s, [key, n]) => { const l = lineOf(key); return s + (l ? unitPrice(l) * n : 0); }, 0);
 const cartHasPreorder = () => [...cart.keys()].some(key => isPreorder(lineOf(key)));
 const cartQtyOfProduct = id => [...cart.entries()].reduce((s, [key, n]) => s + (splitKey(key).id === id ? n : 0), 0);
@@ -95,9 +132,10 @@ function reconcileCart() {
   for (const [key, qty] of [...cart.entries()]) {
     const l = lineOf(key);
     if (!l) { cart.delete(key); changed = true; continue; }
-    if (!isPreorder(l) && qty > l.stock) {
+    const room = Math.min(99, lineRoom(l, cart));
+    if (!isPreorder(l) && qty > room) {
       changed = true;
-      if (l.stock <= 0) cart.delete(key); else cart.set(key, l.stock);
+      if (room <= 0) cart.delete(key); else cart.set(key, room);
     }
   }
   return changed;
@@ -165,7 +203,7 @@ function renderProducts() {
   shopPage = Math.min(Math.max(1, shopPage), pageCount);
   const pageItems = visible.slice((shopPage - 1) * PAGE_SIZE, shopPage * PAGE_SIZE);
   $('productGrid').innerHTML = pageItems.map(p => {
-    const multi = hasVariants(p);
+    const multi = choosable(p), packs = sellPacks(p);
     const qty = multi ? 0 : (cart.get(p.id) || 0), preorder = isPreorder(p), available = p.stock > 0;
     const stockText = available
       ? (p.category.toLocaleLowerCase('id').includes('sayur') ? `Stok ${p.stock} · bisa kirim instan` : `Stok tersedia: ${p.stock}`)
@@ -175,16 +213,16 @@ function renderProducts() {
     const color = /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#eef0e8';
     const inCartTotal = multi ? cartQtyOfProduct(p.id) : 0;
     const control = multi
-      ? `<button class="add-button choose-button ${inCartTotal ? 'has-qty' : ''}" data-open="${escapeHtml(p.id)}" aria-label="Pilih varian ${escapeHtml(p.name)}" ${!available && !preorder ? 'disabled' : ''}>${inCartTotal ? `Pilih · ${inCartTotal}` : 'Pilih'}</button>`
+      ? `<button class="add-button choose-button ${inCartTotal ? 'has-qty' : ''}" data-open="${escapeHtml(p.id)}" aria-label="Pilih ${hasVariants(p) ? 'varian' : 'satuan'} ${escapeHtml(p.name)}" ${!available && !preorder ? 'disabled' : ''}>${inCartTotal ? `Pilih · ${inCartTotal}` : 'Pilih'}</button>`
       : qty
-      ? `<span class="card-qty"><button data-action="minus" data-id="${escapeHtml(p.id)}" aria-label="Kurangi">−</button>${qty}<button data-action="plus" data-id="${escapeHtml(p.id)}" aria-label="Tambah" ${available && qty >= p.stock ? 'disabled' : ''}>+</button></span>`
+      ? `<span class="card-qty"><button data-action="minus" data-id="${escapeHtml(p.id)}" aria-label="Kurangi">−</button>${qty}<button data-action="plus" data-id="${escapeHtml(p.id)}" aria-label="Tambah" ${available && qty >= lineRoom(lineOf(p.id), cart) ? 'disabled' : ''}>+</button></span>`
       : `<button class="add-button ${preorder ? 'preorder-add' : ''}" data-action="plus" data-id="${escapeHtml(p.id)}" aria-label="${preorder ? `Pesan ${escapeHtml(p.name)} untuk besok` : `Tambah ${escapeHtml(p.name)}`}" ${!available && !preorder ? 'disabled' : ''}>${preorder ? 'Pesan besok' : '+'}</button>`;
     const sale = onSale(p);
-    const from = multi && p.variants.length > 1 && new Set(p.variants.map(v => v.discountPrice ?? v.price)).size > 1 ? '<span class="price-from">mulai</span>' : '';
+    const from = hasVariants(p) && p.variants.length > 1 && new Set(p.variants.map(v => v.discountPrice ?? v.price)).size > 1 ? '<span class="price-from">mulai</span>' : '';
     const priceHtml = sale
       ? `<span class="price-box price-box-sale">${from}<span class="product-price price-sale">${formatPrice(p.discountPrice)}</span><span class="price-old">${formatPrice(p.price)}</span></span>`
       : `<span class="price-box">${from}<span class="product-price">${formatPrice(p.price)}</span></span>`;
-    return `<article class="product-card${sale ? ' is-sale' : ''}" data-open="${escapeHtml(p.id)}" tabindex="0" aria-label="Lihat detail ${escapeHtml(p.name)}"><div class="product-visual" style="background:${color}">${p.tag ? `<span class="product-tag">${escapeHtml(p.tag)}</span>` : ''}${sale ? `<span class="sale-badge">DISKON ${discountPercent(p)}%</span>` : ''}${image}</div><div class="product-info"><p class="product-name">${escapeHtml(p.name)}</p><span class="product-unit">${multi ? escapeHtml(p.variants.map(v => v.label).join(' · ')) : escapeHtml(p.unit)}</span><span class="stock-label ${stockClass}">${stockText}</span><div class="product-bottom">${priceHtml}${control}</div></div></article>`;
+    return `<article class="product-card${sale ? ' is-sale' : ''}" data-open="${escapeHtml(p.id)}" tabindex="0" aria-label="Lihat detail ${escapeHtml(p.name)}"><div class="product-visual" style="background:${color}">${p.tag ? `<span class="product-tag">${escapeHtml(p.tag)}</span>` : ''}${sale ? `<span class="sale-badge">DISKON ${discountPercent(p)}%</span>` : ''}${image}</div><div class="product-info"><p class="product-name">${escapeHtml(p.name)}</p><span class="product-unit">${hasVariants(p) ? escapeHtml(p.variants.map(v => v.label).join(' · ')) : escapeHtml([p.unit, ...packs.map(k => k.label)].join(' · '))}</span><span class="stock-label ${stockClass}">${stockText}</span><div class="product-bottom">${priceHtml}${control}</div></div></article>`;
   }).join('');
   $('emptyState').hidden = visible.length > 0 || PRODUCTS.length === 0;
   renderPager(pageCount);
@@ -199,7 +237,7 @@ function renderCart() {
     ? [...cart.entries()].map(([id, qty]) => {
         const p = lineOf(id);
         if (!p) return '';
-        return `<div class="cart-line"><div><strong>${escapeHtml(p.name)}</strong><small>${onSale(p) ? `<s class="price-old">${formatPrice(p.price)}</s> <span class="cart-sale">${formatPrice(p.discountPrice)}</span>` : formatPrice(p.price)} · ${escapeHtml(p.unit)}</small><div class="cart-controls"><button data-action="minus" data-id="${escapeHtml(id)}" aria-label="Kurangi">−</button><span>${qty}</span><button data-action="plus" data-id="${escapeHtml(id)}" aria-label="Tambah">+</button></div></div><div class="cart-line-right"><b>${formatPrice(unitPrice(p) * qty)}</b></div></div>`;
+        return `<div class="cart-line"><div><strong>${escapeHtml(p.name)}</strong><small>${onSale(p) ? `<s class="price-old">${formatPrice(p.price)}</s> <span class="cart-sale">${formatPrice(p.discountPrice)}</span>` : formatPrice(p.price)} · ${escapeHtml(p.pack ? `${p.pack.label} isi ${countOf(p.pack.qty, p.p.unit)}` : p.unit)}</small><div class="cart-controls"><button data-action="minus" data-id="${escapeHtml(id)}" aria-label="Kurangi">−</button><span>${qty}</span><button data-action="plus" data-id="${escapeHtml(id)}" aria-label="Tambah">+</button></div></div><div class="cart-line-right"><b>${formatPrice(unitPrice(p) * qty)}</b></div></div>`;
       }).join('')
     : '<div class="cart-empty"><div class="empty-basket">▱</div><b>Keranjang masih kosong</b><span>Yuk, pilih kebutuhanmu dulu.</span></div>';
   $('cartSummary').hidden = count === 0;
@@ -212,7 +250,7 @@ function updateCart(id, delta) {
   const p = lineOf(id);
   if (!p) return;
   const next = (cart.get(id) || 0) + delta;
-  if (delta > 0 && !isPreorder(p) && (p.stock <= 0 || next > p.stock)) return;
+  if (delta > 0 && !isPreorder(p) && next > lineRoom(p, cart)) return;
   if (delta > 0 && next > 99) return;
   if (next <= 0) cart.delete(id); else cart.set(id, next);
   renderProducts(); renderCart(); refreshDetail();
@@ -238,19 +276,19 @@ $('vegLink').addEventListener('click', () => { selectedCategory = 'Sayur pre-ord
 
 
 /* ---------- Detail barang ---------- */
-const detail = { id: null, variantId: null, qty: 1 };
+const detail = { id: null, variantId: null, packId: null, qty: 1 };
 
 function detailLine() {
   const p = findProduct(detail.id);
   if (!p) return null;
   if (hasVariants(p)) return detail.variantId ? lineOf(keyOf(p.id, detail.variantId)) : null;
-  return lineOf(p.id);
+  return lineOf(keyOf(p.id, null, detail.packId));
 }
 
 function openDetail(id) {
   const p = findProduct(id);
   if (!p) return;
-  detail.id = id; detail.qty = 1;
+  detail.id = id; detail.qty = 1; detail.packId = null;
   if (hasVariants(p)) {
     const pick = p.variants.find(v => v.stock > 0) || p.variants[0];
     detail.variantId = pick.id;
@@ -266,6 +304,7 @@ function refreshDetail() {
   const p = findProduct(detail.id);
   if (!p) { d.close(); return; }
   if (hasVariants(p) && !p.variants.some(v => v.id === detail.variantId)) detail.variantId = p.variants[0].id;
+  if (detail.packId && !sellPacks(p).some(k => k.id === detail.packId)) detail.packId = null;
   renderDetail();
 }
 
@@ -273,7 +312,7 @@ function detailMaxQty(l) {
   if (!l) return 0;
   if (isPreorder(l)) return 99;
   const inCart = cart.get(l.key) || 0;
-  return Math.max(0, Math.min(99, l.stock) - inCart);
+  return Math.max(0, Math.min(99, lineRoom(l, cart)) - inCart);
 }
 
 function renderDetail() {
@@ -281,7 +320,7 @@ function renderDetail() {
   const p = findProduct(detail.id);
   if (!p) return;
   const l = detailLine();
-  const multi = hasVariants(p);
+  const multi = hasVariants(p), packs = sellPacks(p);
   const sale = l ? onSale(l) : onSale(p);
   const color = /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#eef0e8';
   const visual = p.image
@@ -291,6 +330,7 @@ function renderDetail() {
   const preorder = l ? isPreorder(l) : false;
   const available = l ? l.stock > 0 : false;
   const stockText = !l ? 'Pilih varian terlebih dahulu'
+    : available && l.pack ? `Stok tersedia: ${l.stock} ${l.unit} (isi ${countOf(l.per, p.unit)})`
     : available ? (p.category.toLocaleLowerCase('id').includes('sayur') ? `Stok ${l.stock} · bisa kirim instan` : `Stok tersedia: ${l.stock}`)
     : preorder ? 'Stok 0 · pre-order, kirim mulai besok' : 'Stok habis';
   const stockClass = available ? 'in-stock' : preorder ? 'preorder-stock' : 'out-stock';
@@ -304,6 +344,11 @@ function renderDetail() {
       const active = v.id === detail.variantId;
       const vsale = v.discountPrice != null && v.discountPrice < v.price;
       return `<button type="button" role="radio" aria-checked="${active}" class="variant-chip${active ? ' active' : ''}${vl ? ' is-out' : ''}" data-variant="${v.id}"><b>${escapeHtml(v.label)}</b><small>${formatPrice(vsale ? v.discountPrice : v.price)}${vl ? ' · habis' : ''}</small></button>`;
+    }).join('')}</div></div>` : packs.length ? `<div class="detail-block"><span class="detail-label">Pilih satuan</span><div class="variant-chips" role="radiogroup" aria-label="Satuan">${[null, ...packs].map(k => {
+      const out = k ? Math.floor(Math.max(0, p.stock) / k.qty) <= 0 : p.stock <= 0 && !isPreorder(p);
+      const active = (k?.id ?? null) === detail.packId;
+      const price = k ? k.price : unitPrice(p);
+      return `<button type="button" role="radio" aria-checked="${active}" class="variant-chip${active ? ' active' : ''}${out ? ' is-out' : ''}" data-pack="${k ? k.id : 0}"><b>${escapeHtml(k ? k.label : p.unit)}</b><small>${formatPrice(price)}${k ? ` · isi ${k.qty}` : ''}${out ? ' · habis' : ''}</small></button>`;
     }).join('')}</div></div>` : `<p class="detail-unit">${escapeHtml(p.unit)}</p>`;
   const priceHtml = sale
     ? `<span class="product-price price-sale detail-price">${formatPrice(shown.discountPrice)}</span><span class="price-old">${formatPrice(shown.price)}</span><span class="detail-save">Hemat ${formatPrice(shown.price - shown.discountPrice)}</span>`
@@ -332,13 +377,15 @@ document.addEventListener('click', e => {
   if (e.target.closest('#closeDetail')) { d.close(); return; }
   const chip = e.target.closest('[data-variant]');
   if (chip) { detail.variantId = Number(chip.dataset.variant); detail.qty = 1; renderDetail(); return; }
+  const packChip = e.target.closest('[data-pack]');
+  if (packChip) { detail.packId = Number(packChip.dataset.pack) || null; detail.qty = 1; renderDetail(); return; }
   const q = e.target.closest('[data-dqty]');
   if (q) { detail.qty = Math.max(1, detail.qty + Number(q.dataset.dqty)); renderDetail(); return; }
   if (e.target.closest('#detailAdd')) {
     const l = detailLine();
     if (!l) return;
     const next = (cart.get(l.key) || 0) + detail.qty;
-    if (!isPreorder(l) && next > l.stock) return;
+    if (!isPreorder(l) && next > lineRoom(l, cart)) return;
     cart.set(l.key, Math.min(99, next));
     renderProducts(); renderCart();
     d.close();
@@ -456,7 +503,7 @@ form.addEventListener('submit', async e => {
     delivery: scheduled ? { type: 'scheduled', date: data.get('date'), time: data.get('time') } : { type: 'instant' },
     payment: data.get('payment'),
     note: String(data.get('note') || '').trim(),
-    items: [...cart.entries()].map(([key, qty]) => { const { id, variantId } = splitKey(key); return variantId ? { id, variantId, qty } : { id, qty }; }),
+    items: [...cart.entries()].map(([key, qty]) => { const { id, variantId, packId } = splitKey(key); return { id, qty, ...(variantId ? { variantId } : {}), ...(packId ? { packId } : {}) }; }),
   };
 
   const submit = form.querySelector('button[type="submit"]');
@@ -493,7 +540,7 @@ $('statusForm').addEventListener('submit', async e => {
       cancelled: ['Dibatalkan', 'Hubungi warung melalui WhatsApp jika perlu bantuan.'],
     };
     const [title, detail] = states[order.status] || states.pending;
-    out.innerHTML = `<section class="status-result"><div class="status-result-top"><span class="status-check">${order.status === 'paid' ? '✓' : order.status === 'cancelled' ? '×' : '◷'}</span><div><small>${escapeHtml(order.id)}</small><b>${title}</b></div></div><p>${detail}</p><div class="status-result-row"><span>Pesanan</span><b>${order.items.map(i => `${escapeHtml(i.name)} × ${i.qty}`).join(', ')}</b></div><div class="status-result-row"><span>Pengantaran</span><b>${escapeHtml(order.delivery)}</b></div><div class="status-result-row"><span>Total termasuk ongkir</span><b>${formatPrice(order.total)}</b></div><small class="status-created">Dipesan ${new Date(order.createdAt).toLocaleString('id-ID')}</small></section>`;
+    out.innerHTML = `<section class="status-result"><div class="status-result-top"><span class="status-check">${order.status === 'paid' ? '✓' : order.status === 'cancelled' ? '×' : '◷'}</span><div><small>${escapeHtml(order.id)}</small><b>${title}</b></div></div><p>${detail}</p><div class="status-result-row"><span>Pesanan</span><b>${order.items.map(i => `${escapeHtml(itemName(i))} × ${i.qty}`).join(', ')}</b></div><div class="status-result-row"><span>Pengantaran</span><b>${escapeHtml(order.delivery)}</b></div><div class="status-result-row"><span>Total termasuk ongkir</span><b>${formatPrice(order.total)}</b></div><small class="status-created">Dipesan ${new Date(order.createdAt).toLocaleString('id-ID')}</small></section>`;
   } catch (error) {
     out.innerHTML = `<div class="status-result not-found">${escapeHtml(error.message)}</div>`;
   }
@@ -516,7 +563,7 @@ const csvCell = x => {
 
 function exportCsv() {
   const rows = [['ID Pesanan', 'Tanggal', 'Saluran', 'Pelanggan', 'Nomor', 'Alamat', 'Rincian', 'Pembayaran', 'Status', 'Subtotal barang', 'Ongkir', 'Total']];
-  ORDERS.forEach(o => rows.push([o.id, new Date(o.createdAt).toLocaleString('id-ID'), channelLabel(o), o.customer.name, o.customer.phone, o.customer.address, o.items.map(i => `${i.name} x${i.qty}`).join(' | '), o.payment, o.status, o.subtotal, o.shipping, o.total]));
+  ORDERS.forEach(o => rows.push([o.id, new Date(o.createdAt).toLocaleString('id-ID'), channelLabel(o), o.customer.name, o.customer.phone, o.customer.address, o.items.map(i => `${itemName(i)} x${i.qty}`).join(' | '), o.payment, o.status, o.subtotal, o.shipping, o.total]));
   rows.push([], ['Ringkasan pendapatan'], ['Hari ini', incomeToday()], ['Bulan ini', incomeMonth()]);
   const csv = '\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' }), url = URL.createObjectURL(blob), a = document.createElement('a');
@@ -526,7 +573,7 @@ function exportCsv() {
 
 function exportPdf() {
   const paid = ORDERS.filter(isPaid);
-  const body = paid.map(o => `<tr><td>${escapeHtml(o.id)}</td><td>${escapeHtml(orderDate(o).toLocaleString('id-ID'))}</td><td>${channelLabel(o)}</td><td>${escapeHtml(o.customer.name)}</td><td>${escapeHtml(o.items.map(i => `${i.name} × ${i.qty}`).join(', '))}</td><td>${formatPrice(o.total)}</td></tr>`).join('') || '<tr><td colspan="6">Belum ada transaksi lunas.</td></tr>';
+  const body = paid.map(o => `<tr><td>${escapeHtml(o.id)}</td><td>${escapeHtml(orderDate(o).toLocaleString('id-ID'))}</td><td>${channelLabel(o)}</td><td>${escapeHtml(o.customer.name)}</td><td>${escapeHtml(o.items.map(i => `${itemName(i)} × ${i.qty}`).join(', '))}</td><td>${formatPrice(o.total)}</td></tr>`).join('') || '<tr><td colspan="6">Belum ada transaksi lunas.</td></tr>';
   const win = window.open('', '_blank');
   if (!win) { alert('Izinkan pop-up untuk mencetak laporan PDF.'); return; }
   win.document.write(`<!doctype html><html lang="id"><meta charset="utf-8"><title>Laporan ${escapeHtml(SHOP.name)}</title><style>body{font:13px Arial,sans-serif;color:#3a1417;padding:28px}h1{margin:0 0 5px}p{color:#7b6264}section{display:flex;gap:25px;margin:25px 0}section div{padding:15px;background:#fdeeee;border-radius:8px;min-width:160px}b{display:block;margin-top:7px;font-size:18px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd;font-size:11px}th{background:#fbdcdc}</style><h1>Laporan Penjualan · ${escapeHtml(SHOP.name)}</h1><p>Dicetak ${new Date().toLocaleString('id-ID')} · Pendapatan dihitung dari pesanan berstatus lunas, termasuk ongkir.</p><section><div>Pendapatan hari ini<b>${formatPrice(incomeToday())}</b></div><div>Akumulasi bulan ini<b>${formatPrice(incomeMonth())}</b></div></section><table><thead><tr><th>Pesanan</th><th>Waktu lunas</th><th>Saluran</th><th>Pelanggan</th><th>Barang</th><th>Total</th></tr></thead><tbody>${body}</tbody></table><p>Pilih “Simpan sebagai PDF” pada dialog cetak.</p></html>`);
@@ -559,7 +606,7 @@ function ordersTable(list) {
     const store = isStoreSale(o);
     const customer = `${escapeHtml(o.customer.name)}${o.customer.phone ? `<small>${escapeHtml(o.customer.phone)}</small>` : ''}${o.customer.address ? `<small>${escapeHtml(o.customer.address)}</small>` : ''}`;
     const cash = store && o.cashReceived != null ? `<small>Bayar ${formatPrice(o.cashReceived)} · kembali ${formatPrice(o.change || 0)}</small>` : '';
-    return `<tr><td><span class="channel-badge${store ? ' store' : ''}">${channelLabel(o)}</span><b>${escapeHtml(o.id)}</b><small>${new Date(o.createdAt).toLocaleString('id-ID')}</small></td><td>${customer}</td><td>${o.items.map(i => `${escapeHtml(i.name)} × ${i.qty}`).join('<br>')}<small>${escapeHtml(o.delivery)} · ${escapeHtml(o.payment)}</small>${o.note ? `<small>Catatan: ${escapeHtml(o.note)}</small>` : ''}</td><td><b>${formatPrice(o.total)}</b>${store ? cash : `<small>Ongkir ${formatPrice(o.shipping)}</small>`}</td><td>${statusBadge(o)}${orderActions(o)}</td></tr>`;
+    return `<tr><td><span class="channel-badge${store ? ' store' : ''}">${channelLabel(o)}</span><b>${escapeHtml(o.id)}</b><small>${new Date(o.createdAt).toLocaleString('id-ID')}</small></td><td>${customer}</td><td>${o.items.map(i => `${escapeHtml(itemName(i))} × ${i.qty}`).join('<br>')}<small>${escapeHtml(o.delivery)} · ${escapeHtml(o.payment)}</small>${o.note ? `<small>Catatan: ${escapeHtml(o.note)}</small>` : ''}</td><td><b>${formatPrice(o.total)}</b>${store ? cash : `<small>Ongkir ${formatPrice(o.shipping)}</small>`}</td><td>${statusBadge(o)}${orderActions(o)}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
@@ -568,7 +615,7 @@ const ADMIN_SORTS = [['default', 'Urutan katalog'], ['name-asc', 'Nama A–Z'], 
 
 function filteredAdminProducts() {
   const q = adminQuery.trim().toLocaleLowerCase('id');
-  let list = PRODUCTS.filter(p => (adminCat === 'Semua' || p.category === adminCat) && (!q || p.name.toLocaleLowerCase('id').includes(q) || p.unit.toLocaleLowerCase('id').includes(q) || (p.barcode || '').toLocaleLowerCase('id').includes(q) || (p.variants || []).some(v => v.label.toLocaleLowerCase('id').includes(q) || (v.barcode || '').toLocaleLowerCase('id').includes(q))));
+  let list = PRODUCTS.filter(p => (adminCat === 'Semua' || p.category === adminCat) && (!q || p.name.toLocaleLowerCase('id').includes(q) || p.unit.toLocaleLowerCase('id').includes(q) || (p.barcode || '').toLocaleLowerCase('id').includes(q) || [...(p.variants || []), ...(p.packs || [])].some(v => v.label.toLocaleLowerCase('id').includes(q) || (v.barcode || '').toLocaleLowerCase('id').includes(q))));
   const cmp = {
     'name-asc': (a, b) => a.name.localeCompare(b.name, 'id'),
     'name-desc': (a, b) => b.name.localeCompare(a.name, 'id'),
@@ -583,12 +630,13 @@ function filteredAdminProducts() {
 }
 
 function barcodeNote(p) {
-  const codes = hasVariants(p) ? p.variants.filter(v => v.barcode).map(v => `${v.label}: ${v.barcode}`) : (p.barcode ? [p.barcode] : []);
+  const packs = (p.packs || []).filter(k => k.barcode);
+  const codes = hasVariants(p) ? p.variants.filter(v => v.barcode).map(v => `${v.label}: ${v.barcode}`) : [...(p.barcode ? [packs.length ? `${p.unit}: ${p.barcode}` : p.barcode] : []), ...packs.map(k => `${k.label}: ${k.barcode}`)];
   return codes.length ? `<small class="barcode-note">▥ ${escapeHtml(codes.join(' · '))}</small>` : '';
 }
 
 function adminProductRow(p) {
-  return `<tr><td><b>${p.image ? '▧ ' : `${escapeHtml(p.emoji || '')} `}${escapeHtml(p.name)}</b><small>${hasVariants(p) ? `${p.variants.length} varian: ${escapeHtml(p.variants.map(v => v.label).join(', '))}` : escapeHtml(p.unit)}${p.image ? ' · foto tersedia' : ''}</small>${barcodeNote(p)}</td><td>${escapeHtml(p.category)}</td><td>${hasVariants(p) && p.variants.length > 1 ? '<small class="price-from">mulai</small> ' : ''}${onSale(p) ? `<b class="admin-sale">${formatPrice(p.discountPrice)}</b> <span class="admin-sale-pill">−${discountPercent(p)}%</span><br><s class="price-old">${formatPrice(p.price)}</s>` : `<b>${formatPrice(p.price)}</b>`}</td><td><b>${p.stock}</b> ${isPreorder(p) ? '· pre-order' : '· tersedia'}</td><td><button class="small-action" data-edit-product="${escapeHtml(p.id)}">Ubah</button><button class="small-action danger" data-delete-product="${escapeHtml(p.id)}">Hapus</button></td></tr>`;
+  return `<tr><td><b>${p.image ? '▧ ' : `${escapeHtml(p.emoji || '')} `}${escapeHtml(p.name)}</b><small>${hasVariants(p) ? `${p.variants.length} varian: ${escapeHtml(p.variants.map(v => v.label).join(', '))}` : escapeHtml([p.unit, ...(p.packs || []).map(k => `${packText(k)}${k.price != null ? ` · ${formatPrice(k.price)}` : ''}`)].join(' · '))}${p.image ? ' · foto tersedia' : ''}</small>${barcodeNote(p)}</td><td>${escapeHtml(p.category)}</td><td>${hasVariants(p) && p.variants.length > 1 ? '<small class="price-from">mulai</small> ' : ''}${onSale(p) ? `<b class="admin-sale">${formatPrice(p.discountPrice)}</b> <span class="admin-sale-pill">−${discountPercent(p)}%</span><br><s class="price-old">${formatPrice(p.price)}</s>` : `<b>${formatPrice(p.price)}</b>`}</td><td><b>${p.stock}</b> ${isPreorder(p) ? '· pre-order' : '· tersedia'}${!hasVariants(p) && p.packs?.length ? `<small>≈ ${p.packs.map(k => `${Math.floor(Math.max(0, p.stock) / k.qty)} ${escapeHtml(k.label)}`).join(' · ')}</small>` : ''}</td><td><button class="small-action" data-edit-product="${escapeHtml(p.id)}">Ubah</button><button class="small-action danger" data-delete-product="${escapeHtml(p.id)}">Hapus</button></td></tr>`;
 }
 
 function updateAdminProductTable() {
@@ -637,6 +685,11 @@ function renderAdmin() {
     updateCashier();
     setupCashierCamera();
     $('cashierInput')?.focus();
+  } else if (adminTab === 'stockin') {
+    main.innerHTML = stockInHtml();
+    updateStockIn();
+    setupCashierCamera();
+    if (!stockRegister.code) $('stockInput')?.focus();
   } else if (adminTab === 'products') {
     main.innerHTML = productAdminHtml();
     updateAdminProductTable();
@@ -653,12 +706,16 @@ const saleForm = { payment: 'Tunai', cash: '', name: '', note: '' };
 const STORE_PAYMENTS = ['Tunai', 'Transfer', 'QRIS'];
 const saleTotal = () => [...sale.entries()].reduce((s, [key, n]) => { const l = lineOf(key); return s + (l ? unitPrice(l) * n : 0); }, 0);
 
-// Semua baris yang bisa dijual: barang biasa, atau tiap varian
+// Semua baris yang bisa dijual: barang biasa, tiap varian, dan tiap kemasan yang punya harga
 function saleCandidates() {
-  return PRODUCTS.flatMap(p => (hasVariants(p) ? p.variants.map(v => lineOf(keyOf(p.id, v.id))) : [lineOf(p.id)])).filter(Boolean);
+  return PRODUCTS.flatMap(p => (hasVariants(p) ? p.variants.map(v => lineOf(keyOf(p.id, v.id))) : [lineOf(p.id), ...sellPacks(p).map(k => lineOf(keyOf(p.id, null, k.id)))])).filter(Boolean);
 }
-const lineBarcode = l => (l.v ? l.v.barcode : l.p.barcode) || '';
-const lineTitle = l => (l.v ? `${l.name} (${l.unit})` : l.name);
+// Semua baris untuk stok masuk: termasuk kemasan yang belum punya harga jual
+function stockCandidates() {
+  return PRODUCTS.flatMap(p => (hasVariants(p) ? p.variants.map(v => lineOf(keyOf(p.id, v.id))) : [lineOf(p.id), ...(p.packs || []).map(k => lineOf(keyOf(p.id, null, k.id)))])).filter(Boolean);
+}
+const lineBarcode = l => (l.v ? l.v.barcode : l.pack ? l.pack.barcode : l.p.barcode) || '';
+const lineTitle = l => (l.v || l.pack ? `${l.name} (${l.unit})` : l.name);
 
 function cashierHtml() {
   const today = wib().date;
@@ -684,7 +741,7 @@ function updateCashier() {
   box.innerHTML = sale.size
     ? [...sale.entries()].map(([key, n]) => {
       const l = lineOf(key), k = escapeHtml(key);
-      return `<div class="cashier-line"><div class="cashier-line-name"><b>${escapeHtml(lineTitle(l))}</b><small>${formatPrice(unitPrice(l))}${onSale(l) ? ` · diskon dari ${formatPrice(l.price)}` : ''} · stok ${l.stock}</small></div><div class="cashier-qty"><button type="button" data-sale-dec="${k}" aria-label="Kurangi">−</button><span>${n}</span><button type="button" data-sale-inc="${k}" aria-label="Tambah">+</button></div><b class="cashier-line-total">${formatPrice(unitPrice(l) * n)}</b><button type="button" class="small-action danger" data-sale-del="${k}" aria-label="Hapus baris">×</button></div>`;
+      return `<div class="cashier-line"><div class="cashier-line-name"><b>${escapeHtml(lineTitle(l))}</b><small>${formatPrice(unitPrice(l))}${onSale(l) ? ` · diskon dari ${formatPrice(l.price)}` : ''}${l.pack ? ` · isi ${escapeHtml(countOf(l.per, l.p.unit))}` : ''} · stok ${l.stock}</small></div><div class="cashier-qty"><button type="button" data-sale-dec="${k}" aria-label="Kurangi">−</button><span>${n}</span><button type="button" data-sale-inc="${k}" aria-label="Tambah">+</button></div><b class="cashier-line-total">${formatPrice(unitPrice(l) * n)}</b><button type="button" class="small-action danger" data-sale-del="${k}" aria-label="Hapus baris">×</button></div>`;
     }).join('')
     : '<div class="admin-empty">Belum ada barang. Scan barcode atau cari nama barang untuk mulai.</div>';
   const total = saleTotal();
@@ -705,8 +762,11 @@ function addSaleLine(key, qty = 1) {
   const l = lineOf(key);
   if (!l) return;
   const next = (sale.get(key) || 0) + qty;
-  if (next > l.stock) {
-    cashierMessage(l.stock <= 0 ? `Stok ${lineTitle(l)} di sistem 0. Perbarui stoknya di tab Barang & kategori dulu.` : `Stok ${lineTitle(l)} di sistem tinggal ${l.stock}.`, true);
+  const room = lineRoom(l, sale, true);
+  if (qty > 0 && next > room) {
+    cashierMessage(l.units <= 0 ? `Stok ${lineTitle(l)} di sistem 0. Tambah stoknya lewat tab Stok masuk dulu.`
+      : room < l.stock ? `Stok ${lineTitle(l)} tinggal ${room}${l.pack ? ` ${l.unit}` : ''}, sisanya sudah ada di keranjang kasir.`
+      : `Stok ${lineTitle(l)} di sistem tinggal ${l.stock}${l.pack ? ` ${l.unit} (${countOf(l.units, l.p.unit)})` : ''}.`, true);
     return;
   }
   if (next < 1) sale.delete(key); else sale.set(key, next);
@@ -737,13 +797,19 @@ function cashierLookup(raw) {
     showCashierResults('');
     return;
   }
+  const unpriced = stockCandidates().find(l => l.pack && !l.priced && lineBarcode(l) === code);
+  if (unpriced) {
+    cashierMessage(`${lineTitle(unpriced)} belum punya harga jual. Isi harganya di tab Barang & kategori, atau scan barcode satuannya.`, true);
+    if (input) input.select();
+    return;
+  }
   const found = showCashierResults(text);
   if (found.length === 1) {
     addSaleLine(found[0].key);
     if (input) input.value = '';
     showCashierResults('');
   } else if (!found.length) {
-    cashierMessage(`Barang dengan kode atau nama “${text}” tidak ditemukan. Tambahkan barcode-nya di tab Barang & kategori.`, true);
+    cashierMessage(`Barang dengan kode atau nama “${text}” tidak ditemukan. Daftarkan barcode-nya di tab Stok masuk atau Barang & kategori.`, true);
     if (input) input.select();
   } else {
     cashierMessage('Ada beberapa barang yang cocok. Pilih salah satu di bawah.');
@@ -755,7 +821,7 @@ async function saveSale() {
   err.textContent = '';
   if (!sale.size) { err.textContent = 'Belum ada barang di kasir.'; return; }
   const body = {
-    items: [...sale.entries()].map(([key, qty]) => ({ ...splitKey(key), qty })),
+    items: [...sale.entries()].map(([key, qty]) => { const { id, variantId, packId } = splitKey(key); return { id, qty, ...(variantId ? { variantId } : {}), ...(packId ? { packId } : {}) }; }),
     payment: saleForm.payment,
     cashReceived: saleForm.payment === 'Tunai' && saleForm.cash !== '' ? Number(saleForm.cash) : null,
     customerName: saleForm.name.trim(),
@@ -801,7 +867,7 @@ async function startCashierCamera() {
         const now = Date.now();
         if (hit?.rawValue && (hit.rawValue !== lastCameraCode || now - lastCameraAt > 1500)) {
           lastCameraCode = hit.rawValue; lastCameraAt = now;
-          cashierLookup(hit.rawValue);
+          (adminTab === 'stockin' ? stockInLookup : cashierLookup)(hit.rawValue);
         }
       } catch { /* bingkai belum siap */ }
       cameraTimer = setTimeout(tick, 250);
@@ -809,7 +875,7 @@ async function startCashierCamera() {
     tick();
   } catch (error) {
     stopCashierCamera();
-    cashierMessage(error.name === 'NotAllowedError' ? 'Izin kamera ditolak. Izinkan kamera di pengaturan browser, atau pakai scanner USB.' : (error.message || 'Kamera tidak dapat dibuka.'), true);
+    (adminTab === 'stockin' ? stockMessage : cashierMessage)(error.name === 'NotAllowedError' ? 'Izin kamera ditolak. Izinkan kamera di pengaturan browser, atau pakai scanner USB.' : (error.message || 'Kamera tidak dapat dibuka.'), true);
   }
 }
 function stopCashierCamera() {
@@ -818,6 +884,178 @@ function stopCashierCamera() {
   cameraStream = null;
   const box = $('cashierCameraBox');
   if (box) box.hidden = true;
+}
+
+/* ---------- Stok masuk: scan barcode dus/renceng/satuan, stok bertambah sesuai isinya ---------- */
+const stockIn = new Map(); // kunci baris -> jumlah kemasan/satuan yang datang
+const stockInForm = { note: '' };
+let stockHistory = null; // null = belum dimuat
+const stockRegister = { code: '', productId: '', as: 'pack', variantId: '', label: 'Dus', qty: '', price: '' };
+
+function stockMessage(text, bad = false) {
+  const box = $('stockMsg');
+  if (!box) return;
+  box.textContent = text;
+  box.classList.toggle('bad', bad);
+}
+
+const stockUnits = (l, n) => `+${countOf(n * l.per, l.v ? l.v.label : l.p.unit)}`;
+
+function stockInHtml() {
+  return `<div class="admin-welcome"><div><span class="eyebrow">STOK MASUK</span><h2>Tambah stok dari barang datang</h2><p>Scan barcode dus, renceng, atau satuan. Stok bertambah sesuai isi kemasannya setelah kamu tekan Simpan.</p></div></div>
+<div class="cashier-grid"><section class="cashier-main"><form id="stockScanForm" class="cashier-scan" autocomplete="off"><label class="admin-search"><span aria-hidden="true">▥</span><input id="stockInput" placeholder="Scan barcode atau ketik nama barang…" aria-label="Scan barcode atau cari barang" enterkeyhint="done"></label><button type="button" class="admin-action" id="cashierCamera" hidden>Scan pakai kamera</button></form><div id="stockMsg" class="cashier-msg" role="status" aria-live="polite"></div><div id="stockResults" class="cashier-results"></div><div id="cashierCameraBox" class="cashier-camera" hidden><video id="cashierVideo" playsinline muted></video><button type="button" class="small-action" id="cashierCameraStop">Tutup kamera</button></div><div id="stockRegisterSlot"></div><div id="stockLines" class="cashier-lines"></div></section>
+<aside class="cashier-side admin-form"><div class="cashier-total"><span>Barang masuk</span><b id="stockCount">0 baris</b></div><label>Catatan (opsional)<input id="stockNote" maxlength="200" value="${escapeHtml(stockInForm.note)}" placeholder="Mis. dari agen, nota no. 12"></label><div id="stockError" class="form-error" role="alert"></div><button type="button" class="button button-dark" id="stockSave">Simpan stok masuk <span>→</span></button><button type="button" class="text-button" id="stockClear">Kosongkan daftar</button></aside></div>
+<div class="admin-section"><div class="admin-section-head"><div><h3>Riwayat stok masuk</h3><p>50 catatan terakhir.</p></div></div><div id="stockHistory">${stockHistoryHtml()}</div></div>`;
+}
+
+function stockHistoryHtml() {
+  if (stockHistory === null) return '<div class="admin-empty">Memuat riwayat…</div>';
+  if (!stockHistory.length) return '<div class="admin-empty">Belum ada stok masuk yang dicatat.</div>';
+  return `<div class="table-scroll"><table class="admin-table"><thead><tr><th>Waktu</th><th>Barang</th><th>Masuk</th><th>Stok jadi</th></tr></thead><tbody>${stockHistory.map(e => `<tr><td>${escapeHtml(new Date(e.createdAt).toLocaleString('id-ID'))}</td><td><b>${escapeHtml(e.name)}</b>${e.note ? `<small>${escapeHtml(e.note)}</small>` : ''}</td><td>${e.packQty > 1 ? `${e.qty} ${escapeHtml(e.unit)} (isi ${e.packQty})<small>= +${escapeHtml(countOf(e.units, e.baseUnit))}</small>` : `+${escapeHtml(countOf(e.units, e.baseUnit))}`}</td><td>${escapeHtml(countOf(e.stockAfter, e.baseUnit))}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+async function loadStockHistory() {
+  try { stockHistory = (await adminCall('/stock-in')).entries; }
+  catch (error) { if (error.status === 401) return; stockHistory = []; }
+  const box = $('stockHistory');
+  if (box) box.innerHTML = stockHistoryHtml();
+}
+
+function updateStockIn() {
+  const box = $('stockLines');
+  if (!box) return;
+  for (const key of [...stockIn.keys()]) if (!lineOf(key)) stockIn.delete(key);
+  box.innerHTML = stockIn.size
+    ? [...stockIn.entries()].map(([key, n]) => {
+      const l = lineOf(key), k = escapeHtml(key);
+      return `<div class="cashier-line"><div class="cashier-line-name"><b>${escapeHtml(lineTitle(l))}</b><small>${l.pack ? `isi ${escapeHtml(countOf(l.per, l.p.unit))} · ` : ''}stok sekarang ${escapeHtml(countOf(l.units, l.v ? l.v.label : l.p.unit))}</small></div><div class="cashier-qty"><button type="button" data-stock-dec="${k}" aria-label="Kurangi">−</button><span>${n}</span><button type="button" data-stock-inc="${k}" aria-label="Tambah">+</button></div><b class="cashier-line-total">${escapeHtml(stockUnits(l, n))}</b><button type="button" class="small-action danger" data-stock-del="${k}" aria-label="Hapus baris">×</button></div>`;
+    }).join('')
+    : '<div class="admin-empty">Belum ada barang. Scan barcode dus atau cari nama barang untuk mulai.</div>';
+  $('stockCount').textContent = `${stockIn.size} baris`;
+  $('stockSave').disabled = !stockIn.size;
+  renderStockRegister();
+}
+
+function addStockLine(key, qty = 1) {
+  const l = lineOf(key);
+  if (!l) return;
+  const next = (stockIn.get(key) || 0) + qty;
+  if (next > 999) { stockMessage('Maksimal 999 per baris.', true); return; }
+  if (!stockIn.has(key) && stockIn.size >= 40) { stockMessage('Maksimal 40 baris sekali simpan. Simpan dulu daftar ini.', true); return; }
+  if (next < 1) stockIn.delete(key); else stockIn.set(key, next);
+  if (qty > 0) stockMessage(`✓ ${lineTitle(l)} ${next}× (${stockUnits(l, next)})`);
+  updateStockIn();
+}
+
+function showStockResults(text) {
+  const out = $('stockResults');
+  if (!out) return [];
+  const q = text.trim().toLocaleLowerCase('id');
+  if (q.length < 2) { out.innerHTML = ''; return []; }
+  const found = stockCandidates().filter(l => lineTitle(l).toLocaleLowerCase('id').includes(q) || lineBarcode(l).toLocaleLowerCase('id').startsWith(q)).slice(0, 8);
+  out.innerHTML = found.map(l => `<button type="button" class="cashier-result" data-stock-add="${escapeHtml(l.key)}"><span>${escapeHtml(lineTitle(l))}<small>${lineBarcode(l) ? `▥ ${escapeHtml(lineBarcode(l))} · ` : ''}${l.pack ? `isi ${l.per} · ` : ''}stok ${l.units}</small></span><b>${escapeHtml(stockUnits(l, 1))}</b></button>`).join('');
+  return found;
+}
+
+// Kode barcode: huruf besar, 3–32 karakter tanpa spasi (sama dengan aturan server)
+const looksLikeBarcode = text => /^[A-Za-z0-9._\-]{3,32}$/.test(text) && /\d/.test(text);
+
+function stockInLookup(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return;
+  const code = text.toUpperCase();
+  const input = $('stockInput');
+  const match = stockCandidates().find(l => lineBarcode(l) === code);
+  if (match) {
+    addStockLine(match.key);
+    if (input) input.value = '';
+    showStockResults('');
+    return;
+  }
+  const found = showStockResults(text);
+  if (found.length === 1 && !looksLikeBarcode(text)) {
+    addStockLine(found[0].key);
+    if (input) input.value = '';
+    showStockResults('');
+  } else if (!found.length && looksLikeBarcode(text)) {
+    // Barcode belum dikenal: tawarkan untuk menghubungkannya ke barang
+    Object.assign(stockRegister, { code, productId: '', as: 'pack', variantId: '', label: 'Dus', qty: '', price: '' });
+    stockMessage(`Barcode ${code} belum terdaftar. Hubungkan ke barang di bawah ini.`, true);
+    if (input) input.value = '';
+    showStockResults('');
+    renderStockRegister();
+  } else if (!found.length) {
+    stockMessage(`Barang “${text}” tidak ditemukan. Tambahkan barangnya dulu di tab Barang & kategori.`, true);
+    if (input) input.select();
+  } else {
+    stockMessage(found.length === 1 ? 'Ketuk barangnya di bawah untuk menambahkan.' : 'Ada beberapa yang cocok. Pilih salah satu di bawah.');
+  }
+}
+
+function renderStockRegister() {
+  const slot = $('stockRegisterSlot');
+  if (!slot) return;
+  const r = stockRegister;
+  if (!r.code) { slot.innerHTML = ''; return; }
+  const p = findProduct(r.productId);
+  const multi = hasVariants(p);
+  if (multi && r.as === 'pack') r.as = 'base';
+  const options = [...PRODUCTS].sort((a, b) => a.name.localeCompare(b.name, 'id')).map(x => `<option value="${escapeHtml(x.id)}" ${x.id === r.productId ? 'selected' : ''}>${escapeHtml(x.name)}${hasVariants(x) ? '' : ` · ${escapeHtml(x.unit)}`}</option>`).join('');
+  const baseTaken = p && !multi && p.barcode;
+  slot.innerHTML = `<form id="barcodeRegisterForm" class="admin-form register-form"><div class="admin-form-title"><b>Barcode baru: ${escapeHtml(r.code)}</b><button type="button" class="text-button" id="registerCancel">Tutup ×</button></div>
+<label>Barang<select name="productId" required><option value="">Pilih barang…</option>${options}</select><small>Barangnya belum ada? Tambahkan dulu di tab Barang & kategori.</small></label>
+${p ? `<div class="register-as" role="radiogroup" aria-label="Barcode ini untuk"><label class="cashier-pay-option"><input type="radio" name="as" value="pack" ${r.as === 'pack' ? 'checked' : ''} ${multi ? 'disabled' : ''}><span>Kemasan (dus, renceng)</span></label><label class="cashier-pay-option"><input type="radio" name="as" value="base" ${r.as === 'base' ? 'checked' : ''}><span>${multi ? 'Varian' : `Per ${escapeHtml(p.unit)}`}</span></label></div>
+${multi ? '<small class="form-help">Barang bervarian tidak bisa punya kemasan; barcode ini dipakai untuk salah satu varian.</small>' : ''}
+${r.as === 'pack' ? `<div class="register-fields"><label>Nama kemasan<input name="label" maxlength="40" required value="${escapeHtml(r.label)}" placeholder="Dus, Renceng"></label><label>Isi (jumlah ${escapeHtml(String(p.unit).replace(/^per\s+/i, ''))})<input name="qty" type="number" min="2" max="10000" step="1" required value="${escapeHtml(r.qty)}" placeholder="40"></label><label>Harga jual (opsional)<input name="price" type="number" min="0" step="100" value="${escapeHtml(r.price)}" placeholder="Kosongkan bila tidak dijual utuh"></label></div>`
+    : multi ? `<label>Varian<select name="variantId" required><option value="">Pilih varian…</option>${p.variants.map(v => `<option value="${v.id}" ${String(v.id) === String(r.variantId) ? 'selected' : ''} ${v.barcode ? 'disabled' : ''}>${escapeHtml(v.label)}${v.barcode ? ` (sudah ada ${escapeHtml(v.barcode)})` : ''}</option>`).join('')}</select></label>`
+    : baseTaken ? `<small class="form-help bad">${escapeHtml(p.name)} sudah punya barcode ${escapeHtml(p.barcode)}. Pilih “Kemasan”, atau ganti barcode-nya di tab Barang & kategori.</small>` : ''}` : ''}
+<div id="registerError" class="form-error" role="alert"></div><div class="form-actions"><button type="submit" class="admin-action primary" ${!p || (r.as === 'base' && baseTaken) ? 'disabled' : ''}>Simpan barcode & tambahkan</button></div></form>`;
+}
+
+async function saveBarcodeRegister() {
+  const r = stockRegister, err = $('registerError');
+  const body = { barcode: r.code, productId: r.productId, as: r.as };
+  if (r.as === 'pack') {
+    const qty = Number(r.qty);
+    if (!r.label.trim() || !Number.isInteger(qty) || qty < 2) { err.textContent = 'Isi nama kemasan dan isinya (minimal 2).'; return; }
+    body.pack = { label: r.label.trim(), qty, price: r.price === '' ? null : Number(r.price) };
+  } else if (hasVariants(findProduct(r.productId))) {
+    if (!r.variantId) { err.textContent = 'Pilih varian untuk barcode ini.'; return; }
+    body.variantId = Number(r.variantId);
+  }
+  err.textContent = '';
+  try {
+    const { product } = await adminCall('/barcodes', { method: 'POST', body });
+    PRODUCTS = PRODUCTS.map(x => (x.id === product.id ? product : x));
+    const code = r.code;
+    Object.assign(stockRegister, { code: '' });
+    const l = stockCandidates().find(x => lineBarcode(x) === code);
+    if (l) addStockLine(l.key); else updateStockIn();
+    renderProducts();
+    $('stockInput')?.focus();
+  } catch (error) { if (error.status !== 401) err.textContent = error.message; }
+}
+
+async function saveStockIn() {
+  const err = $('stockError'), button = $('stockSave');
+  err.textContent = '';
+  if (!stockIn.size) { err.textContent = 'Daftar barang masuk masih kosong.'; return; }
+  const body = {
+    items: [...stockIn.entries()].map(([key, qty]) => { const { id, variantId, packId } = splitKey(key); return { id, qty, ...(variantId ? { variantId } : {}), ...(packId ? { packId } : {}) }; }),
+    note: stockInForm.note.trim(),
+  };
+  button.disabled = true;
+  try {
+    const res = await adminCall('/stock-in', { method: 'POST', body });
+    stockHistory = res.entries;
+    stockIn.clear();
+    stockInForm.note = '';
+    await refreshShop().catch(() => {});
+    renderAdmin();
+    stockMessage(`✓ Stok ${res.saved} barang sudah ditambahkan.`);
+  } catch (error) {
+    if (error.status !== 401) { err.textContent = error.message; button.disabled = false; }
+  }
 }
 
 /* ---------- Cetak resi (printer thermal 58/80 mm atau printer biasa) ---------- */
@@ -897,7 +1135,7 @@ function showProductForm(product = null) {
   const slot = $('productFormSlot');
   const emojiOptions = [['', 'Tanpa emoji'], ['🛍️', 'Belanja'], ['🌾', 'Beras'], ['🥚', 'Telur'], ['🥬', 'Sayur'], ['🥕', 'Wortel'], ['🍅', 'Tomat'], ['🥛', 'Susu'], ['🍜', 'Mi'], ['💧', 'Minuman'], ['🍪', 'Snack'], ['🥐', 'Roti']];
   if (product?.emoji && !emojiOptions.some(x => x[0] === product.emoji)) emojiOptions.unshift([product.emoji, 'Emoji saat ini']);
-  slot.innerHTML = `<form class="admin-form product-form" id="productForm"><div class="admin-form-title"><b>${product ? 'Ubah barang' : 'Tambah barang baru'}</b><button type="button" class="text-button" id="cancelProduct">Tutup ×</button></div><div class="product-fields"><label>Nama barang<input name="name" required maxlength="80" value="${escapeHtml(product?.name || '')}" placeholder="Contoh: Telur ayam"></label><label>Harga (rupiah)<input name="price" type="number" min="0" step="100" required value="${product?.price ?? ''}" placeholder="0"></label><label class="discount-field">Harga diskon (opsional)<input name="discountPrice" type="number" min="0" step="100" value="${product?.discountPrice ?? ''}" placeholder="Kosongkan bila tidak diskon"><small id="discountHint">Harus lebih rendah dari harga normal. Barang diskon tampil merah dan disorot.</small></label><label>Satuan<input name="unit" required maxlength="40" value="${escapeHtml(product?.unit || '')}" placeholder="per bungkus, 1 kg"></label><label>Kategori<select name="category" required>${CATEGORIES.map(c => `<option ${product?.category === c ? 'selected' : ''} value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select></label><label>Stok tersedia<input name="stock" type="number" min="0" step="1" required value="${product?.stock ?? 0}"><small>Isi 0 untuk stok kosong. Sayur stok 0 menjadi pre-order untuk besok.</small></label><label>Barcode (opsional)<input name="barcode" maxlength="32" autocomplete="off" value="${escapeHtml(product?.barcode || '')}" placeholder="Scan atau ketik kode"><small>Klik kolom ini lalu scan barangnya dengan scanner.</small></label><label>Emoji (opsional)<select name="emoji">${emojiOptions.map(([v, label]) => `<option value="${escapeHtml(v)}" ${product?.emoji === v ? 'selected' : ''}>${escapeHtml(v || '○')} ${label}</option>`).join('')}</select></label><label>Foto barang (opsional)<input id="productPhotoInput" type="file" accept="image/*"><small>Foto diperkecil otomatis; maksimal 8 MB.</small></label><div class="photo-editor"><img id="productPhotoPreview" src="${escapeHtml(photo.value)}" alt="Pratinjau foto" ${photo.value ? '' : 'hidden'}><span id="photoEmpty" ${photo.value ? 'hidden' : ''}>Belum ada foto</span><button type="button" class="small-action danger" id="removeProductPhoto" ${photo.value ? '' : 'hidden'}>Hapus foto</button></div><label>Label kecil (opsional)<input name="tag" maxlength="30" value="${escapeHtml(product?.tag || '')}" placeholder="Promo, Segar"></label><label class="full-field">Deskripsi barang (opsional)<textarea name="description" rows="2" maxlength="400" placeholder="Contoh: Minyak goreng sawit, kemasan pouch. Tampil di halaman detail.">${escapeHtml(product?.description || '')}</textarea></label><div class="variant-editor full-field" id="variantEditor"><div class="variant-editor-head"><div><b>Varian barang (opsional)</b><small>Contoh: 1 liter dan ½ liter dengan harga dan stok masing-masing. Bila ada varian, harga, satuan, dan stok di atas dihitung otomatis dari varian.</small></div><button type="button" class="small-action" id="addVariant">+ Tambah varian</button></div><div class="variant-rows" id="variantRows"></div></div></div><div id="productFormError" class="form-error" role="alert"></div><div class="form-actions"><button type="submit" class="admin-action primary">Simpan barang</button><button type="button" class="admin-action" id="cancelProduct2">Batal</button></div></form>`;
+  slot.innerHTML = `<form class="admin-form product-form" id="productForm"><div class="admin-form-title"><b>${product ? 'Ubah barang' : 'Tambah barang baru'}</b><button type="button" class="text-button" id="cancelProduct">Tutup ×</button></div><div class="product-fields"><label>Nama barang<input name="name" required maxlength="80" value="${escapeHtml(product?.name || '')}" placeholder="Contoh: Telur ayam"></label><label>Harga (rupiah)<input name="price" type="number" min="0" step="100" required value="${product?.price ?? ''}" placeholder="0"></label><label class="discount-field">Harga diskon (opsional)<input name="discountPrice" type="number" min="0" step="100" value="${product?.discountPrice ?? ''}" placeholder="Kosongkan bila tidak diskon"><small id="discountHint">Harus lebih rendah dari harga normal. Barang diskon tampil merah dan disorot.</small></label><label>Satuan<input name="unit" required maxlength="40" value="${escapeHtml(product?.unit || '')}" placeholder="per bungkus, 1 kg"></label><label>Kategori<select name="category" required>${CATEGORIES.map(c => `<option ${product?.category === c ? 'selected' : ''} value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select></label><label>Stok tersedia<input name="stock" type="number" min="0" step="1" required value="${product?.stock ?? 0}"><small>Isi 0 untuk stok kosong. Sayur stok 0 menjadi pre-order untuk besok.</small></label><label>Barcode (opsional)<input name="barcode" maxlength="32" autocomplete="off" value="${escapeHtml(product?.barcode || '')}" placeholder="Scan atau ketik kode"><small>Klik kolom ini lalu scan barangnya dengan scanner.</small></label><label>Emoji (opsional)<select name="emoji">${emojiOptions.map(([v, label]) => `<option value="${escapeHtml(v)}" ${product?.emoji === v ? 'selected' : ''}>${escapeHtml(v || '○')} ${label}</option>`).join('')}</select></label><label>Foto barang (opsional)<input id="productPhotoInput" type="file" accept="image/*"><small>Foto diperkecil otomatis; maksimal 8 MB.</small></label><div class="photo-editor"><img id="productPhotoPreview" src="${escapeHtml(photo.value)}" alt="Pratinjau foto" ${photo.value ? '' : 'hidden'}><span id="photoEmpty" ${photo.value ? 'hidden' : ''}>Belum ada foto</span><button type="button" class="small-action danger" id="removeProductPhoto" ${photo.value ? '' : 'hidden'}>Hapus foto</button></div><label>Label kecil (opsional)<input name="tag" maxlength="30" value="${escapeHtml(product?.tag || '')}" placeholder="Promo, Segar"></label><label class="full-field">Deskripsi barang (opsional)<textarea name="description" rows="2" maxlength="400" placeholder="Contoh: Minyak goreng sawit, kemasan pouch. Tampil di halaman detail.">${escapeHtml(product?.description || '')}</textarea></label><div class="variant-editor full-field" id="variantEditor"><div class="variant-editor-head"><div><b>Varian barang (opsional)</b><small>Contoh: 1 liter dan ½ liter dengan harga dan stok masing-masing. Bila ada varian, harga, satuan, dan stok di atas dihitung otomatis dari varian.</small></div><button type="button" class="small-action" id="addVariant">+ Tambah varian</button></div><div class="variant-rows" id="variantRows"></div></div><div class="variant-editor pack-editor full-field" id="packEditor"><div class="variant-editor-head"><div><b>Satuan kemasan (opsional)</b><small>Contoh: Renceng isi 10, Dus isi 40. Stok tetap dihitung dalam satuan di atas, jadi 1 dus yang di-scan di tab Stok masuk menambah stok sebanyak isinya. Isi harga bila kemasan juga dijual utuh di kasir dan toko online; kosongkan bila hanya untuk stok masuk.</small></div><button type="button" class="small-action" id="addPack">+ Tambah kemasan</button></div><div class="variant-rows pack-rows" id="packRows"></div></div><small class="pack-off-note full-field" id="packOffNote" hidden>Satuan kemasan (renceng, dus) hanya bisa untuk barang tanpa varian.</small></div><div id="productFormError" class="form-error" role="alert"></div><div class="form-actions"><button type="submit" class="admin-action primary">Simpan barang</button><button type="button" class="admin-action" id="cancelProduct2">Batal</button></div></form>`;
   const fileInput = $('productPhotoInput'), preview = $('productPhotoPreview'), empty = $('photoEmpty'), remove = $('removeProductPhoto');
   fileInput.addEventListener('change', async () => {
     if (!fileInput.files?.[0]) return;
@@ -934,9 +1172,30 @@ function showProductForm(product = null) {
   const syncVariantMode = () => {
     const on = variantRows.children.length > 0;
     derivedLabels.forEach(l => { l.hidden = on; l.querySelectorAll('input').forEach(i => { i.disabled = on; }); });
-    $('addVariant').disabled = variantRows.children.length >= 8;
+    $('addVariant').disabled = variantRows.children.length >= 8 || packRows.children.length > 0;
+    $('addVariant').title = packRows.children.length ? 'Hapus satuan kemasan dulu untuk memakai varian' : '';
     variantRows.classList.toggle('is-empty', !on);
+    $('packEditor').hidden = on;
+    $('packOffNote').hidden = !on;
   };
+  /* Editor satuan kemasan (renceng, dus) */
+  const packRows = $('packRows');
+  const addPackRow = (k = {}) => {
+    const row = document.createElement('div');
+    row.className = 'variant-row pack-row';
+    row.dataset.id = k.id || '';
+    row.innerHTML = `<input class="k-label" maxlength="40" placeholder="Nama kemasan, mis. Renceng" aria-label="Nama kemasan" value="${escapeHtml(k.label || '')}"><input class="k-qty" type="number" min="2" max="10000" step="1" placeholder="Isi" aria-label="Isi kemasan dalam satuan terkecil" value="${k.qty ?? ''}"><input class="k-price" type="number" min="0" step="100" placeholder="Harga (opsional)" aria-label="Harga jual kemasan" value="${k.price ?? ''}"><input class="k-barcode" maxlength="32" autocomplete="off" placeholder="Barcode" aria-label="Barcode kemasan" value="${escapeHtml(k.barcode || '')}"><button type="button" class="small-action danger k-remove" aria-label="Hapus kemasan">×</button>`;
+    packRows.append(row);
+    syncPackMode();
+  };
+  const syncPackMode = () => {
+    $('addPack').disabled = packRows.children.length >= 4;
+    packRows.classList.toggle('is-empty', !packRows.children.length);
+    syncVariantMode();
+  };
+  $('addPack').onclick = () => { addPackRow({}); packRows.lastElementChild.querySelector('.k-label').focus(); };
+  packRows.addEventListener('click', e => { if (e.target.closest('.k-remove')) { e.target.closest('.pack-row').remove(); syncPackMode(); } });
+  (product?.packs || []).forEach(addPackRow);
   $('addVariant').onclick = () => {
     if (!variantRows.children.length) {
       // Varian pertama diisi dari harga/satuan/stok yang sedang ada di form
@@ -952,7 +1211,7 @@ function showProductForm(product = null) {
   $('cancelProduct').onclick = $('cancelProduct2').onclick = () => { slot.innerHTML = ''; };
   // Scanner mengetik kode lalu menekan Enter: jangan sampai form tersimpan sebelum waktunya
   $('productForm').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.target.matches('input[name=barcode], .v-barcode')) e.preventDefault();
+    if (e.key === 'Enter' && e.target.matches('input[name=barcode], .v-barcode, .k-barcode')) e.preventDefault();
   });
   $('productForm').onsubmit = async e => {
     e.preventDefault();
@@ -966,7 +1225,15 @@ function showProductForm(product = null) {
       barcode: r.querySelector('.v-barcode').value.trim(),
     }));
     if (rows.some(r => !r.label || !Number.isFinite(r.price))) { err.textContent = 'Setiap varian wajib punya nama dan harga.'; return; }
-    const body = { name: d.get('name').trim(), price: Number(d.get('price') ?? rows[0]?.price ?? 0), discountPrice: d.get('discountPrice') ? Number(d.get('discountPrice')) : null, unit: (d.get('unit') || rows[0]?.label || '').trim(), category: d.get('category'), stock: Number(d.get('stock') ?? 0), emoji: d.get('emoji'), tag: d.get('tag').trim(), description: String(d.get('description') || '').trim(), barcode: String(d.get('barcode') || '').trim(), variants: rows, color: product?.color };
+    const packs = rows.length ? [] : [...packRows.children].map(r => ({
+      id: r.dataset.id ? Number(r.dataset.id) : undefined,
+      label: r.querySelector('.k-label').value.trim(),
+      qty: r.querySelector('.k-qty').value === '' ? NaN : Number(r.querySelector('.k-qty').value),
+      price: r.querySelector('.k-price').value === '' ? null : Number(r.querySelector('.k-price').value),
+      barcode: r.querySelector('.k-barcode').value.trim(),
+    }));
+    if (packs.some(k => !k.label || !Number.isInteger(k.qty) || k.qty < 2)) { err.textContent = 'Setiap kemasan wajib punya nama dan isi minimal 2 (mis. Renceng isi 10).'; return; }
+    const body = { name: d.get('name').trim(), price: Number(d.get('price') ?? rows[0]?.price ?? 0), discountPrice: d.get('discountPrice') ? Number(d.get('discountPrice')) : null, unit: (d.get('unit') || rows[0]?.label || '').trim(), category: d.get('category'), stock: Number(d.get('stock') ?? 0), emoji: d.get('emoji'), tag: d.get('tag').trim(), description: String(d.get('description') || '').trim(), barcode: String(d.get('barcode') || '').trim(), variants: rows, packs, color: product?.color };
     if (photo.changed) body.image = photo.value;
     submit.disabled = true; err.textContent = '';
     try {
@@ -1002,6 +1269,7 @@ document.querySelectorAll('.admin-tab').forEach(btn => btn.addEventListener('cli
   renderAdmin();
   // Kasir memakai stok terbaru (bisa saja ada pesanan online yang baru masuk)
   if (adminTab === 'cashier') refreshShop().then(() => { if (adminTab === 'cashier') updateCashier(); }).catch(() => {});
+  if (adminTab === 'stockin') { loadStockHistory(); refreshShop().then(() => { if (adminTab === 'stockin') updateStockIn(); }).catch(() => {}); }
 }));
 
 function setAdminTab(tab) {
@@ -1029,6 +1297,13 @@ $('adminContent').addEventListener('click', async e => {
     if (t.dataset.saleDel) { sale.delete(t.dataset.saleDel); updateCashier(); }
     if (t.id === 'cashierSave') await saveSale();
     if (t.id === 'cashierClear' && sale.size && confirm('Kosongkan keranjang kasir?')) { sale.clear(); cashierMessage(''); updateCashier(); }
+    if (t.dataset.stockAdd) { addStockLine(t.dataset.stockAdd); $('stockInput').value = ''; showStockResults(''); $('stockInput').focus(); }
+    if (t.dataset.stockInc) addStockLine(t.dataset.stockInc, 1);
+    if (t.dataset.stockDec) addStockLine(t.dataset.stockDec, -1);
+    if (t.dataset.stockDel) { stockIn.delete(t.dataset.stockDel); updateStockIn(); }
+    if (t.id === 'stockSave') await saveStockIn();
+    if (t.id === 'stockClear' && stockIn.size && confirm('Kosongkan daftar stok masuk?')) { stockIn.clear(); stockMessage(''); updateStockIn(); }
+    if (t.id === 'registerCancel') { stockRegister.code = ''; stockMessage(''); renderStockRegister(); $('stockInput')?.focus(); }
     if (t.id === 'cashierCamera') await startCashierCamera();
     if (t.id === 'cashierCameraStop') stopCashierCamera();
     if (t.dataset.refreshOrders !== undefined) { ORDERS = (await adminCall('/orders')).orders; renderAdmin(); }
@@ -1077,6 +1352,9 @@ $('adminContent').addEventListener('input', e => {
   if (e.target.id === 'cashierInput') { cashierMessage(''); showCashierResults(e.target.value); }
   if (e.target.id === 'cashierCash') { saleForm.cash = e.target.value; updateCashier(); }
   if (e.target.id === 'cashierName') saleForm.name = e.target.value;
+  if (e.target.id === 'stockInput') { stockMessage(''); showStockResults(e.target.value); }
+  if (e.target.id === 'stockNote') stockInForm.note = e.target.value;
+  if (e.target.closest?.('#barcodeRegisterForm') && ['label', 'qty', 'price'].includes(e.target.name)) stockRegister[e.target.name] = e.target.value;
   if (e.target.id === 'cashierNote') saleForm.note = e.target.value;
 });
 $('adminContent').addEventListener('change', async e => {
@@ -1086,6 +1364,11 @@ $('adminContent').addEventListener('change', async e => {
   if (t.id === 'orderChannel') { orderChannel = t.value; renderAdmin(); }
   if (t.id === 'receiptWidth') { try { localStorage.setItem(RECEIPT_KEY, t.value); } catch { /* mode privat */ } }
   if (t.name === 'salePayment') { saleForm.payment = t.value; updateCashier(); }
+  if (t.closest?.('#barcodeRegisterForm') && ['productId', 'as', 'variantId'].includes(t.name)) {
+    stockRegister[t.name] = t.value;
+    if (t.name === 'productId') stockRegister.variantId = '';
+    renderStockRegister();
+  }
   if (t.id === 'profilePhotoInput' && t.files?.[0]) {
     const msg = $('profilePhotoMsg'); msg.textContent = 'Mengunggah foto…';
     try {
@@ -1104,6 +1387,10 @@ $('adminContent').addEventListener('submit', async e => {
   try {
     if (f.id === 'cashierScanForm') {
       cashierLookup($('cashierInput').value);
+    } else if (f.id === 'stockScanForm') {
+      stockInLookup($('stockInput').value);
+    } else if (f.id === 'barcodeRegisterForm') {
+      await saveBarcodeRegister();
     } else if (f.id === 'ownerAuthForm') {
       const err = $('ownerAuthError'); err.textContent = '';
       try {

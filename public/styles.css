@@ -416,3 +416,17 @@ button[disabled].button,.button[aria-busy="true"]{opacity:.65;cursor:wait}
 .receipt .r-total{font-weight:700;font-size:1.15em;margin:1mm 0}
 .receipt .r-note,.receipt .r-address{font-size:.92em}
 .receipt .r-foot{text-align:center;margin-top:1mm}
+
+/* ---------- Satuan kemasan & stok masuk ---------- */
+.pack-editor{margin-top:2px}
+.pack-row{grid-template-columns:minmax(120px,2fr) .8fr 1fr 1.2fr auto}
+.pack-off-note{font-size:9px;color:#a28b8d}
+.register-form{margin:10px 0;padding:14px;border:1px solid #ebd6d8;border-radius:7px;background:#fff8f3;display:grid;gap:10px}
+.register-form .admin-form-title{margin-bottom:0}
+.register-form label small{font-size:9px;font-weight:400;color:#a28b8d}
+.register-as{display:flex;gap:7px}
+.register-as .cashier-pay-option input:disabled+span{opacity:.45;cursor:not-allowed}
+.register-fields{display:grid;grid-template-columns:1.4fr .8fr 1.2fr;gap:8px}
+.register-form .form-help{font-size:10px}
+.form-help.bad{color:#ad5144}
+@media(max-width:760px){.pack-row{grid-template-columns:1fr 1fr}.pack-row .k-label{grid-column:1/-1}.register-fields{grid-template-columns:1fr 1fr}.register-fields label:first-child{grid-column:1/-1}}

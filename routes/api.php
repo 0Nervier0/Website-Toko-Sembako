@@ -22,6 +22,10 @@ Route::prefix('admin')->group(function () {
         Route::patch('/orders/{id}', [Admin::class, 'updateOrder'])->middleware('json.body:20');
         Route::post('/sales', [Admin::class, 'createSale'])->middleware('json.body:20');
 
+        Route::get('/stock-in', [Admin::class, 'stockIn']);
+        Route::post('/stock-in', [Admin::class, 'saveStockIn'])->middleware('json.body:40');
+        Route::post('/barcodes', [Admin::class, 'registerBarcode'])->middleware('json.body:20');
+
         Route::post('/products', [Admin::class, 'createProduct'])->middleware('json.body:3072');
         Route::put('/products/{id}', [Admin::class, 'updateProduct'])->middleware('json.body:3072');
         Route::delete('/products/{id}', [Admin::class, 'deleteProduct']);

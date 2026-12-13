@@ -10,6 +10,10 @@ Tambahan di versi ini:
 - **Kasir toko** untuk penjualan langsung (offline): scan **barcode** pakai scanner USB/Bluetooth, atau ketik nama barang.
   Stok langsung berkurang, kembalian dihitung otomatis.
 - **Cetak resi** untuk pesanan online dan penjualan toko, ukuran kertas thermal **58 mm** atau **80 mm**.
+- **Satuan bertingkat**: satu barang bisa punya kemasan (mis. *Renceng isi 10*, *Dus isi 40*), masing-masing dengan barcode
+  dan harga sendiri. Stok tetap dihitung dalam satuan terkecil, jadi jual 1 renceng mengurangi stok 10 sachet.
+- **Stok masuk**: scan barcode dus saat barang datang, stok bertambah sesuai isinya. Barcode yang belum dikenal bisa langsung
+  dihubungkan ke barang. Semua stok masuk tercatat di riwayat.
 
 Bedanya sekarang: jalan di **Laragon** dan di **hosting PHP biasa** (shared hosting), tidak perlu Node.js lagi.
 
@@ -60,6 +64,14 @@ Bedanya sekarang: jalan di **Laragon** dan di **hosting PHP biasa** (shared host
   Pastikan scanner diatur menekan **Enter** setelah scan (pengaturan bawaan kebanyakan scanner).
 - **Isi barcode barang**: Panel admin › Barang & kategori › Ubah › klik kolom **Barcode** › scan barangnya › Simpan.
   Barang bervarian: barcode diisi per varian. Satu barcode hanya boleh dipakai satu barang/varian.
+- **Satuan kemasan**: Barang & kategori › Ubah › **Satuan kemasan** › *+ Tambah kemasan* › isi nama (Renceng, Dus), isi
+  (jumlah satuan terkecil di dalamnya), harga (opsional) dan barcode. Kosongkan harga bila kemasan itu tidak dijual utuh
+  (misalnya dus hanya untuk stok masuk). Kemasan hanya untuk barang **tanpa varian**.
+- **Barang datang**: Panel admin › **Stok masuk** › scan barcode dus/renceng/satuan (scan dua kali = 2 dus) › cek daftar › isi
+  catatan bila perlu › **Simpan stok masuk**. Barcode baru yang belum terdaftar memunculkan form singkat untuk
+  menghubungkannya ke barang (sebagai kemasan baru atau barcode satuan), lalu langsung masuk daftar.
+- Barcode dus pabrik biasanya **ITF-14** (14 angka). Kalau scanner tidak bereaksi saat scan dus, aktifkan jenis ITF/Interleaved
+  2 of 5 di pengaturan scanner (lihat buku panduannya; biasanya dengan scan kode pengaturan).
 - **Jualan di toko**: Panel admin › **Kasir toko** › scan barang (scan dua kali = jumlah 2) › pilih Tunai/Transfer/QRIS ›
   isi uang diterima (kosongkan bila uang pas) › **Simpan & cetak resi**.
 - **Kamera HP** sebagai scanner: tombol *Scan pakai kamera* hanya muncul di browser yang mendukung (misalnya Chrome di Android)
@@ -83,7 +95,7 @@ Di `.env`, ganti semua baris `DB_...` dengan satu baris `DB_CONNECTION=sqlite`, 
 | Perintah | Fungsi |
 |---|---|
 | `php artisan migrate --seed` | Membuat tabel + data awal toko + akun owner (aman diulang, data yang ada tidak ditimpa) |
-| `php artisan test` | 52 uji otomatis (pesanan, stok, jam WIB, varian, diskon, barcode, kasir, admin, keamanan) |
+| `php artisan test` | 61 uji otomatis (pesanan, stok, jam WIB, varian, kemasan, stok masuk, diskon, barcode, kasir, admin, keamanan) |
 | `php artisan toko:admin-path` | Membuat alamat rahasia Panel admin. `--show` menampilkan yang sekarang, `--force` menggantinya, atau tulis sendiri: `php artisan toko:admin-path kelola-tokoku-77` |
 | `php artisan toko:password` | Mengatur ulang kata sandi owner (lupa kata sandi), semua sesi lama dikeluarkan |
 | `php artisan toko:backup` | Cadangan database ke `storage/app/backups/` (SQLite langsung; MySQL butuh `mysqldump` di PATH) |
@@ -93,7 +105,8 @@ Di `.env`, ganti semua baris `DB_...` dengan satu baris `DB_CONNECTION=sqlite`, 
 
 ```
 app/Services/Orders.php       aturan pesanan: harga dihitung server, stok atomik, jam WIB
-app/Services/Catalog.php      barang, varian, kategori, foto, pengaturan & profil toko
+app/Services/Catalog.php      barang, varian, kemasan, kategori, foto, pengaturan & profil toko
+app/Services/StockIn.php      stok masuk (scan dus) dan riwayatnya
 app/Services/AdminAuth.php    akun owner, kata sandi (bcrypt), sesi login
 app/Http/Controllers/         rute API publik & admin, halaman website, foto
 app/Http/Middleware/          header keamanan, batas ukuran JSON, wajib login + CSRF
@@ -111,7 +124,10 @@ tests/Feature/                uji otomatis
 Publik: `GET /api/shop` · `POST /api/orders` · `POST /api/orders/status`
 Admin (wajib login): `POST /api/admin/login` · `GET /api/admin/orders` · `PATCH /api/admin/orders/:id` ·
 `POST|PUT|DELETE /api/admin/products` · `POST|PUT|DELETE /api/admin/categories` · `POST|DELETE /api/admin/profile/photos` ·
-`PUT /api/admin/settings` · `POST /api/admin/password` · `POST /api/admin/sales` (penjualan kasir toko)
+`PUT /api/admin/settings` · `POST /api/admin/password` · `POST /api/admin/sales` (penjualan kasir toko) ·
+`GET|POST /api/admin/stock-in` (riwayat & simpan stok masuk) · `POST /api/admin/barcodes` (hubungkan barcode baru ke barang)
+
+Baris barang di pesanan/penjualan/stok masuk: `{ id, qty }`, `{ id, variantId, qty }`, atau `{ id, packId, qty }` untuk kemasan.
 
 ## Aturan bisnis yang dijaga server
 
@@ -125,7 +141,12 @@ Admin (wajib login): `POST /api/admin/login` · `GET /api/admin/orders` · `PATC
 - **Varian barang**: sampai 8 varian per barang, masing-masing dengan harga, harga diskon, dan stok sendiri; harga/stok barang diringkas otomatis (harga termurah, total stok). Pembeli wajib memilih varian.
 - **Profil toko**: alamat, jam buka, deskripsi, tautan Google Maps (hanya https dari Google Maps), dan hingga 4 foto toko.
 - Daftar barang di website maksimal 30 per halaman, dengan navigasi halaman.
-- **Barcode**: opsional, 3–32 karakter (huruf, angka, titik, minus), unik di seluruh barang dan varian.
+- **Barcode**: opsional, 3–32 karakter (huruf, angka, titik, minus), unik di seluruh barang, varian, dan kemasan.
+- **Satuan kemasan**: maksimal 4 per barang, isi 2–10.000 satuan, nama tidak boleh sama dengan satuan lain barang itu.
+  Stok disimpan dalam satuan terkecil; kemasan dan satuan memakai stok yang sama (4 renceng isi 5 + 5 sachet butuh stok 25).
+  Kemasan hanya bisa dijual bila punya harga, tidak bisa pre-order, dan tidak bisa digabung dengan varian.
+- **Stok masuk**: maksimal 40 baris dan 999 per baris sekali simpan, stok satu barang maksimal 1.000.000.
+  Satu baris salah = seluruh penyimpanan batal (tidak ada stok yang masuk setengah).
 - **Kasir toko**: penjualan langsung tercatat lunas (nomor `KS-…`), tanpa ongkir, stok harus cukup (tidak ada pre-order),
   tunai harus ≥ total. Penjualan toko tidak bisa dicek lewat *Cek status pesanan* di website, dan bisa dibatalkan pemilik
   (stok kembali). Laporan Excel/PDF punya kolom **Saluran** (Online/Toko).
@@ -156,4 +177,7 @@ Sekarang bisa di **hosting PHP biasa** (cPanel/shared hosting) yang menyediakan 
 - Resi dicetak lewat dialog cetak browser (bukan langsung ke printer). Kamera sebagai scanner hanya di browser tertentu dan wajib HTTPS.
 - Konfirmasi pesanan masih manual lewat WhatsApp; belum ada notifikasi otomatis ke pemilik.
 - Belum ada pembayaran online; QRIS/transfer dikonfirmasi manual oleh pemilik.
+- Isi dus diisi sendiri sekali per barang; barcode pabrik tidak membawa informasi isi.
+- Kemasan belum ada untuk barang bervarian (pakai varian, atau pisahkan jadi barang sendiri).
+- Stok masuk hanya menambah stok. Untuk koreksi (barang rusak, hilang, salah hitung) ubah angka stok di tab Barang & kategori.
 - Data dari database Node.js lama (`data/toko.db`) tidak ikut pindah otomatis; versi ini mulai dari data awal.

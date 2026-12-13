@@ -48,6 +48,14 @@ final class Orders
         return $s;
     }
 
+    /** "24 bungkus" untuk satuan "per bungkus", "12 × 1 liter" untuk satuan "1 liter" */
+    public static function countOf(int $n, string $unit): string
+    {
+        $u = trim(preg_replace('/^per\s+/iu', '', $unit));
+
+        return $u === '' ? (string) $n : (preg_match('/^[\d½¼¾]/u', $u) ? "$n × $u" : "$n $u");
+    }
+
     public static function formatPrice(int|float $n): string
     {
         return 'Rp '.number_format(round($n), 0, ',', '.');
@@ -95,7 +103,7 @@ final class Orders
         ];
     }
 
-    /** @return list<array{id: string, variantId: ?int, qty: int}> */
+    /** @return list<array{id: string, variantId: ?int, packId: ?int, qty: int}> */
     private static function parseItems(mixed $rawItems): array
     {
         if (! is_array($rawItems) || ! array_is_list($rawItems) || count($rawItems) < 1 || count($rawItems) > self::MAX_ITEMS) {
@@ -109,13 +117,18 @@ final class Orders
             $qty = Js::num($it['qty'] ?? NAN);
             $rawVariant = $it['variantId'] ?? null;
             $variantId = $rawVariant === null || $rawVariant === '' ? null : Js::num($rawVariant);
+            $rawPack = $it['packId'] ?? null;
+            $packId = $rawPack === null || $rawPack === '' ? null : Js::num($rawPack);
             if ($id === '' || Js::len($id) > 80) {
                 throw new HttpError(400, 'Barang tidak valid.');
             }
             if ($variantId !== null && (! Js::isInt($variantId) || $variantId < 1)) {
                 throw new HttpError(400, 'Varian tidak valid.');
             }
-            $key = $id.'#'.($variantId ?? '');
+            if ($packId !== null && (! Js::isInt($packId) || $packId < 1 || $variantId !== null)) {
+                throw new HttpError(400, 'Satuan kemasan tidak valid.');
+            }
+            $key = $id.'#'.($variantId ?? '').'@'.($packId ?? '');
             if (isset($seen[$key])) {
                 throw new HttpError(400, 'Barang ganda di keranjang.');
             }
@@ -123,7 +136,7 @@ final class Orders
             if (! Js::isInt($qty) || $qty < 1 || $qty > self::MAX_QTY) {
                 throw new HttpError(400, 'Jumlah barang harus 1–'.self::MAX_QTY.'.');
             }
-            $items[] = ['id' => $id, 'variantId' => $variantId === null ? null : (int) $variantId, 'qty' => (int) $qty];
+            $items[] = ['id' => $id, 'variantId' => $variantId === null ? null : (int) $variantId, 'packId' => $packId === null ? null : (int) $packId, 'qty' => (int) $qty];
         }
 
         return $items;
@@ -163,6 +176,8 @@ final class Orders
             'items' => array_map(fn ($i) => [
                 'id' => $i->product_id,
                 'variantId' => $i->variant_id === null ? null : (int) $i->variant_id,
+                'packId' => ($i->pack_id ?? null) === null ? null : (int) $i->pack_id,
+                'packQty' => ($i->pack_qty ?? null) === null ? null : (int) $i->pack_qty,
                 'name' => $i->name,
                 'unit' => $i->unit,
                 'price' => (int) $i->price,
@@ -218,7 +233,7 @@ final class Orders
      *
      * @param  list<string>  $productIds
      */
-    private static function lockForWrite(array $productIds): void
+    public static function lockForWrite(array $productIds): void
     {
         if (DB::getDriverName() === 'sqlite') {
             DB::update("UPDATE settings SET value = value WHERE key = 'shop_name'");
@@ -239,8 +254,9 @@ final class Orders
      */
     private static function resolveLines(array $items, bool $strict): array
     {
-    $lines = [];
-    foreach ($items as ['id' => $pid, 'variantId' => $variantId, 'qty' => $qty]) {
+        $lines = [];
+        $used = []; // stok yang sudah dipakai baris sebelumnya (satuan dan kemasan berbagi stok yang sama)
+        foreach ($items as ['id' => $pid, 'variantId' => $variantId, 'packId' => $packId, 'qty' => $qty]) {
             $base = DB::table('products')->where('id', $pid)->first(['id', 'name', 'unit', 'price', 'discount_price', 'category', 'stock']);
             if (! $base) {
                 throw new HttpError(400, 'Ada barang yang sudah tidak tersedia. Muat ulang halaman.');
@@ -248,6 +264,7 @@ final class Orders
             $hasVariants = DB::table('product_variants')->where('product_id', $pid)->exists();
             $p = (array) $base;
             $v = null;
+            $pack = null;
             if ($hasVariants) {
                 if ($variantId === null) {
                     throw new HttpError(400, "Pilih varian untuk {$base->name}.");
@@ -261,21 +278,41 @@ final class Orders
             } elseif ($variantId !== null) {
                 throw new HttpError(400, 'Varian tidak valid. Muat ulang halaman.');
             }
+            if ($packId !== null) {
+                $pack = $hasVariants ? null : DB::table('product_packs')->where('id', $packId)->where('product_id', $pid)->first();
+                if (! $pack) {
+                    throw new HttpError(400, "Satuan kemasan {$base->name} sudah tidak tersedia. Muat ulang halaman.");
+                }
+                if ($pack->price === null) {
+                    throw new HttpError(400, "{$base->name} ({$pack->label}) belum punya harga jual. Isi harganya di tab Barang, atau jual per {$base->unit}.");
+                }
+                // kemasan: harga kemasan, stok tetap dihitung dari satuan dasar
+                $p = array_merge($p, ['unit' => $pack->label, 'price' => $pack->price, 'discount_price' => null]);
+            }
             $p['price'] = (int) $p['price'];
             $p['stock'] = (int) $p['stock'];
             $p['discount_price'] = $p['discount_price'] === null ? null : (int) $p['discount_price'];
-            $shown = $v ? "{$base->name} ({$v->label})" : $base->name;
-            // Di kasir toko tidak ada pre-order: barang harus benar-benar ada di stok
-            $preorder = ! $strict && self::isVegetable($p['category']) && $p['stock'] <= 0;
+            $per = $pack ? (int) $pack->qty : 1;
+            $stockKey = $v ? 'v'.$v->id : 'p'.$pid;
+            $avail = $p['stock'] - ($used[$stockKey] ?? 0);
+            $shown = $v ? "{$base->name} ({$v->label})" : ($pack ? "{$base->name} ({$pack->label})" : $base->name);
+            // Di kasir toko tidak ada pre-order: barang harus benar-benar ada di stok. Kemasan juga tidak bisa pre-order.
+            $preorder = ! $strict && ! $pack && self::isVegetable($p['category']) && $p['stock'] <= 0;
+            $need = $qty * $per;
             if (! $preorder) {
-                if ($p['stock'] <= 0) {
+                if ($avail <= 0) {
                     throw new HttpError(409, $strict ? "Stok $shown di sistem 0. Perbarui stok di tab Barang dulu bila barangnya ada." : "$shown sedang habis.");
                 }
-                if ($qty > $p['stock']) {
-                    throw new HttpError(409, $strict ? "Stok $shown di sistem tinggal {$p['stock']}. Kurangi jumlahnya atau perbarui stok dulu." : "Stok $shown tinggal {$p['stock']}. Kurangi jumlahnya.");
+                if ($need > $avail) {
+                    $left = $pack
+                        ? 'tinggal '.intdiv($avail, $per)." {$pack->label} (".self::countOf($avail, $base->unit).')'
+                        : "tinggal $avail";
+                    throw new HttpError(409, $strict ? "Stok $shown di sistem $left. Kurangi jumlahnya atau perbarui stok dulu." : "Stok $shown $left. Kurangi jumlahnya.");
                 }
             }
-            $lines[] = ['p' => $p, 'v' => $v, 'shown' => $shown, 'qty' => $qty, 'preorder' => $preorder, 'reserved' => $p['stock'] > 0 ? $qty : 0];
+            $reserved = $preorder ? 0 : $need;
+            $used[$stockKey] = ($used[$stockKey] ?? 0) + $reserved;
+            $lines[] = ['p' => $p, 'v' => $v, 'pack' => $pack, 'shown' => $shown, 'qty' => $qty, 'preorder' => $preorder, 'reserved' => $reserved];
         }
 
         return $lines;
@@ -289,6 +326,7 @@ final class Orders
                 'order_id' => $id, 'product_id' => $l['p']['id'], 'variant_id' => $l['v'] ? (int) $l['v']->id : null,
                 'name' => $l['p']['name'], 'unit' => $l['p']['unit'], 'price' => Variants::effective($l['p']),
                 'list_price' => $l['p']['price'], 'qty' => $l['qty'], 'stock_reserved' => $l['reserved'],
+                'pack_id' => $l['pack'] ? (int) $l['pack']->id : null, 'pack_qty' => $l['pack'] ? (int) $l['pack']->qty : null,
             ]);
             if ($l['reserved'] > 0) {
                 // Pengurangan bersyarat: gagal bila stok sudah berubah (tidak pernah minus)

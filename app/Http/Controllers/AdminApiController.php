@@ -6,6 +6,7 @@ use App\Exceptions\HttpError;
 use App\Services\AdminAuth;
 use App\Services\Catalog;
 use App\Services\Orders;
+use App\Services\StockIn;
 use App\Support\Time;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -79,6 +80,21 @@ class AdminApiController extends Controller
     public function createSale(Request $request): JsonResponse
     {
         return response()->json(['order' => Orders::createSale($this->body($request), Time::now())], 201);
+    }
+
+    public function stockIn(): JsonResponse
+    {
+        return response()->json(['entries' => StockIn::recent()]);
+    }
+
+    public function saveStockIn(Request $request): JsonResponse
+    {
+        return response()->json(StockIn::save($this->body($request), Time::now()), 201);
+    }
+
+    public function registerBarcode(Request $request): JsonResponse
+    {
+        return response()->json(['product' => Catalog::registerBarcode($this->body($request), Time::now())]);
     }
 
     public function createProduct(Request $request): JsonResponse
