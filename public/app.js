@@ -684,12 +684,12 @@ function renderAdmin() {
     main.innerHTML = cashierHtml();
     updateCashier();
     setupCashierCamera();
-    $('cashierInput')?.focus();
+    focusScan('cashierInput');
   } else if (adminTab === 'stockin') {
     main.innerHTML = stockInHtml();
     updateStockIn();
     setupCashierCamera();
-    if (!stockRegister.code) $('stockInput')?.focus();
+    if (!stockRegister.code) focusScan('stockInput');
   } else if (adminTab === 'products') {
     main.innerHTML = productAdminHtml();
     updateAdminProductTable();
@@ -841,6 +841,31 @@ async function saveSale() {
     if (error.status !== 401) { err.textContent = error.message; button.disabled = false; }
   }
 }
+
+/* Kotak scan & scanner barcode.
+   Scanner (USB, dongle, atau Bluetooth) bekerja seperti keyboard: mengetik angka barcode lalu Enter.
+   - Di HP/tablet (layar sentuh) kotak scan tidak dipilih otomatis, supaya keyboard layar tidak muncul menutupi daftar.
+   - Ketikan scanner tetap masuk ke kotak scan walau kotaknya tidak sedang dipilih (mis. sesudah menekan tombol +),
+     dan Enter dari scanner tidak ikut "menekan" tombol yang terakhir disentuh. */
+const TOUCH_SCREEN = !!window.matchMedia?.('(pointer: coarse)')?.matches;
+function focusScan(id) { if (!TOUCH_SCREEN) $(id)?.focus(); }
+document.addEventListener('keydown', e => {
+  if (adminTab !== 'cashier' && adminTab !== 'stockin') return;
+  if (!$('adminDialog').open || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const t = e.target;
+  if (t !== document.body && !t.closest?.('#adminDialog')) return;
+  if (t.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  const input = $(adminTab === 'cashier' ? 'cashierInput' : 'stockInput');
+  if (!input) return;
+  if (e.key.length === 1 && (e.key !== ' ' || input.value)) {
+    e.preventDefault();
+    input.value += e.key;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  } else if (e.key === 'Enter' && input.value.trim()) {
+    e.preventDefault();
+    input.form.requestSubmit();
+  }
+});
 
 /* Scan pakai kamera: hanya muncul bila browser mendukung BarcodeDetector (Chrome Android, dll.) dan situs memakai HTTPS */
 let cameraStream = null, cameraTimer = null, lastCameraCode = '', lastCameraAt = 0;
@@ -1032,7 +1057,7 @@ async function saveBarcodeRegister() {
     const l = stockCandidates().find(x => lineBarcode(x) === code);
     if (l) addStockLine(l.key); else updateStockIn();
     renderProducts();
-    $('stockInput')?.focus();
+    focusScan('stockInput');
   } catch (error) { if (error.status !== 401) err.textContent = error.message; }
 }
 
@@ -1291,19 +1316,19 @@ $('adminContent').addEventListener('click', async e => {
       if (!ask || confirm(ask)) await changeOrderStatus(t.dataset.id, t.dataset.order);
     }
     if (t.dataset.receipt) printReceipt(ORDERS.find(o => o.id === t.dataset.receipt));
-    if (t.dataset.saleAdd) { addSaleLine(t.dataset.saleAdd); $('cashierInput').value = ''; showCashierResults(''); $('cashierInput').focus(); }
+    if (t.dataset.saleAdd) { addSaleLine(t.dataset.saleAdd); $('cashierInput').value = ''; showCashierResults(''); focusScan('cashierInput'); }
     if (t.dataset.saleInc) addSaleLine(t.dataset.saleInc, 1);
     if (t.dataset.saleDec) addSaleLine(t.dataset.saleDec, -1);
     if (t.dataset.saleDel) { sale.delete(t.dataset.saleDel); updateCashier(); }
     if (t.id === 'cashierSave') await saveSale();
     if (t.id === 'cashierClear' && sale.size && confirm('Kosongkan keranjang kasir?')) { sale.clear(); cashierMessage(''); updateCashier(); }
-    if (t.dataset.stockAdd) { addStockLine(t.dataset.stockAdd); $('stockInput').value = ''; showStockResults(''); $('stockInput').focus(); }
+    if (t.dataset.stockAdd) { addStockLine(t.dataset.stockAdd); $('stockInput').value = ''; showStockResults(''); focusScan('stockInput'); }
     if (t.dataset.stockInc) addStockLine(t.dataset.stockInc, 1);
     if (t.dataset.stockDec) addStockLine(t.dataset.stockDec, -1);
     if (t.dataset.stockDel) { stockIn.delete(t.dataset.stockDel); updateStockIn(); }
     if (t.id === 'stockSave') await saveStockIn();
     if (t.id === 'stockClear' && stockIn.size && confirm('Kosongkan daftar stok masuk?')) { stockIn.clear(); stockMessage(''); updateStockIn(); }
-    if (t.id === 'registerCancel') { stockRegister.code = ''; stockMessage(''); renderStockRegister(); $('stockInput')?.focus(); }
+    if (t.id === 'registerCancel') { stockRegister.code = ''; stockMessage(''); renderStockRegister(); focusScan('stockInput'); }
     if (t.id === 'cashierCamera') await startCashierCamera();
     if (t.id === 'cashierCameraStop') stopCashierCamera();
     if (t.dataset.refreshOrders !== undefined) { ORDERS = (await adminCall('/orders')).orders; renderAdmin(); }

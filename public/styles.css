@@ -405,7 +405,7 @@ button[disabled].button,.button[aria-busy="true"]{opacity:.65;cursor:wait}
   body.printing-receipt #receiptPrint{display:block}
 }
 .receipt{font:11px/1.35 ui-monospace,'Courier New',monospace;color:#000;padding:3mm 2.5mm}
-.receipt.w58{width:58mm}
+.receipt.w58{width:58mm;padding:3mm 5mm} /* kertas 58 mm, area cetak printer 48 mm */
 .receipt.w80{width:80mm;font-size:12px}
 .receipt hr{border:0;border-top:1px dashed #000;margin:2mm 0}
 .receipt .r-head{text-align:center}
